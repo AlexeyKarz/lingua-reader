@@ -5,6 +5,10 @@ public record IngestionResult(
         long editionId,
         int chapters,
         int paragraphs,
-        int sentences
+        int sentences,
+        String warning
 ) {
+    public IngestionResult(long workId, long editionId, int chapters, int paragraphs, int sentences) {
+        this(workId, editionId, chapters, paragraphs, sentences, null);
+    }
 }

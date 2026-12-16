@@ -104,6 +104,9 @@ public class IngestionJobRepository {
             alter table ingestion_job
               add column if not exists ocr_cleanup_model text
             """);
+        jdbc.getJdbcTemplate().execute("alter table ingestion_job add column if not exists cefr_level text");
+        jdbc.getJdbcTemplate().execute("alter table ingestion_job add column if not exists dictionary_warmup boolean");
+        jdbc.getJdbcTemplate().execute("alter table ingestion_job add column if not exists dictionary_target_langs text");
     }
 
     public long create(IngestionRequest request) {
@@ -136,6 +139,10 @@ public class IngestionJobRepository {
                 .addValue("chunkMaxChars", generationRequest == null ? null : generationRequest.chunkMaxChars())
                 .addValue("contextChars", generationRequest == null ? null : generationRequest.contextChars())
                 .addValue("model", generationRequest == null ? null : generationRequest.model());
+        params.addValue("cefrLevel", generationRequest == null ? null : generationRequest.cefrLevel());
+        params.addValue("dictionaryWarmup", request.dictionaryWarmup())
+                .addValue("dictionaryTargetLangs", request.dictionaryTargetLangs() == null
+                        ? "" : String.join(",", request.dictionaryTargetLangs()));
         params.addValue("ocrCleanup", request.ocrCleanup())
                 .addValue("ocrCleanupModel", request.ocrCleanupModel());
 
@@ -144,13 +151,15 @@ public class IngestionJobRepository {
                 status, step, message, work_title, lang, file_spec, pub_year,
                 author, description, publisher, translator, original_lang, content_type,
                 body_only, replace_existing, max_source_chars, chunk_max_chars, context_chars,
-                generation_model, ocr_cleanup, ocr_cleanup_model
+                generation_model, ocr_cleanup, ocr_cleanup_model, cefr_level,
+                dictionary_warmup, dictionary_target_langs
             )
             values(
                 :status, :step, :message, :workTitle, :lang, :fileSpec, :year,
                 :author, :description, :publisher, :translator, :originalLang, :contentType,
                 :bodyOnly, :replaceExisting, :maxSourceChars, :chunkMaxChars, :contextChars,
-                :model, :ocrCleanup, :ocrCleanupModel
+                :model, :ocrCleanup, :ocrCleanupModel, :cefrLevel,
+                :dictionaryWarmup, :dictionaryTargetLangs
             )
             returning id
             """, params, key);
@@ -190,11 +199,15 @@ public class IngestionJobRepository {
     }
 
     public void markSucceeded(long jobId, IngestionResult result) {
+        markSucceeded(jobId, result, result.warning() == null ? "Ingestion completed" : "Ingestion completed. " + result.warning());
+    }
+
+    public void markSucceeded(long jobId, IngestionResult result, String message) {
         jdbc.update("""
             update ingestion_job
             set status = 'SUCCEEDED',
                 step = 'done',
-                message = 'Ingestion completed',
+                message = :message,
                 error = null,
                 work_id = :workId,
                 edition_id = :editionId,
@@ -205,6 +218,7 @@ public class IngestionJobRepository {
             where id = :id
             """, new MapSqlParameterSource()
                 .addValue("id", jobId)
+                .addValue("message", message)
                 .addValue("workId", result.workId())
                 .addValue("editionId", result.editionId())
                 .addValue("chapters", result.chapters())
@@ -231,7 +245,7 @@ public class IngestionJobRepository {
             select id, status, step, message, error, work_title, lang, file_spec,
                    pub_year, author, description, publisher, translator, original_lang, content_type,
                    body_only, replace_existing, max_source_chars, chunk_max_chars, context_chars,
-                   generation_model, ocr_cleanup, ocr_cleanup_model,
+                   generation_model, ocr_cleanup, ocr_cleanup_model, cefr_level, dictionary_warmup, dictionary_target_langs,
                    work_id, edition_id, chapters, paragraphs, sentences,
                    created_at, started_at, finished_at
             from ingestion_job
@@ -250,7 +264,7 @@ public class IngestionJobRepository {
             select id, status, step, message, error, work_title, lang, file_spec,
                    pub_year, author, description, publisher, translator, original_lang, content_type,
                    body_only, replace_existing, max_source_chars, chunk_max_chars, context_chars,
-                   generation_model, ocr_cleanup, ocr_cleanup_model,
+                   generation_model, ocr_cleanup, ocr_cleanup_model, cefr_level, dictionary_warmup, dictionary_target_langs,
                    work_id, edition_id, chapters, paragraphs, sentences,
                    created_at, started_at, finished_at
             from ingestion_job
@@ -294,7 +308,11 @@ public class IngestionJobRepository {
                 rs.getInt("sentences"),
                 toInstant(rs.getTimestamp("created_at")),
                 toInstant(rs.getTimestamp("started_at")),
-                toInstant(rs.getTimestamp("finished_at"))
+                toInstant(rs.getTimestamp("finished_at")),
+                rs.getString("cefr_level"),
+                (Boolean) rs.getObject("dictionary_warmup"),
+                rs.getString("dictionary_target_langs") == null || rs.getString("dictionary_target_langs").isBlank()
+                        ? List.of() : List.of(rs.getString("dictionary_target_langs").split(","))
         );
     }
 

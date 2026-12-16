@@ -27,7 +27,9 @@ public class OpenAITranslateProperties {
      * Maximum output tokens per OpenAI response.
      */
     private int maxCompletionTokens = 300;
-    private int literaryMaxCompletionTokens = 700;
+    private int literaryMaxCompletionTokens = 8192;
+    private int literaryRetryMaxCompletionTokens = 16384;
+    private int literaryTimeoutSeconds = 120;
     private String reasoningEffort = "none";
 
     public String getApiKey() { return apiKey; }
@@ -51,6 +53,11 @@ public class OpenAITranslateProperties {
     public void setLiteraryMaxCompletionTokens(int literaryMaxCompletionTokens) {
         this.literaryMaxCompletionTokens = literaryMaxCompletionTokens;
     }
+
+    public int getLiteraryRetryMaxCompletionTokens() { return literaryRetryMaxCompletionTokens; }
+    public void setLiteraryRetryMaxCompletionTokens(int value) { literaryRetryMaxCompletionTokens = value; }
+    public int getLiteraryTimeoutSeconds() { return literaryTimeoutSeconds; }
+    public void setLiteraryTimeoutSeconds(int value) { literaryTimeoutSeconds = value; }
 
     public String getReasoningEffort() { return reasoningEffort; }
     public void setReasoningEffort(String reasoningEffort) { this.reasoningEffort = reasoningEffort; }

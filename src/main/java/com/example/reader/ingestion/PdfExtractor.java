@@ -47,6 +47,21 @@ public class PdfExtractor {
                         .replaceAll("\\s+", " ");
                 if (!text.isBlank()) chapter.paragraphs().add(new EpubExtractor.Para(text, null));
             }
+            // Only reconnect a strong continuation across adjacent physical pages.
+            // Keep normal page/chapter boundaries and never merge play/verse turns here.
+            if (!chapters.isEmpty() && !chapter.paragraphs().isEmpty()
+                    && chapters.getLast().title().equals("Page " + index)) {
+                var previous = chapters.getLast().paragraphs();
+                var last = previous.getLast();
+                var first = chapter.paragraphs().getFirst();
+                if (isPageContinuation(last.text(), first.text())) {
+                    String joined = last.text().endsWith("-")
+                            ? last.text().substring(0, last.text().length()-1) + first.text()
+                            : last.text() + " " + first.text();
+                    previous.set(previous.size()-1, new EpubExtractor.Para(joined, last.cfi()));
+                    chapter.paragraphs().removeFirst();
+                }
+            }
             if (!chapter.paragraphs().isEmpty()) chapters.add(chapter);
         }
         ensureReadable(chapters);
@@ -68,22 +83,44 @@ public class PdfExtractor {
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setSortByPosition(true);
             List<String> pages = new ArrayList<>(document.getNumberOfPages());
+            List<String> rawPages = new ArrayList<>(document.getNumberOfPages());
             for (int page = 1; page <= document.getNumberOfPages(); page++) {
                 stripper.setStartPage(page);
                 stripper.setEndPage(page);
-                pages.add(stripper.getText(document));
-            }
-            if (pages.stream().allMatch(String::isBlank)) {
-                if (aiCleanup) {
-                    pages = cleanupService.cleanOcrPages(
-                            ocrService.extractPageData(document, language), pdf, language, cleanupModel
-                    );
-                } else {
-                    pages = ocrService.extractPages(document, language);
+                String raw = stripper.getText(document);
+                byte[] image = null;
+                if (needsOcr(raw)) {
+                    var recognized = ocrService.extractPageData(document, language, page - 1);
+                    raw = recognized.text();
+                    image = recognized.imagePng();
                 }
+                rawPages.add(raw);
+                if (aiCleanup) {
+                    // Preserve progressively, including if a later cleanup request fails.
+                    cleanupService.preserveRaw(rawPages, pdf);
+                    if (image == null && !raw.isBlank()) image = ocrService.renderPage(document, page - 1);
+                    pages.add(cleanupService.cleanPage(raw, image, language, cleanupModel, page - 1));
+                } else pages.add(raw);
             }
             return pages;
         }
+    }
+
+    static boolean needsOcr(String text) {
+        if (text == null || text.isBlank()) return true;
+        long invalid = text.codePoints().filter(c -> c == 0xfffd || c == 0
+                || Character.isISOControl(c) && !Character.isWhitespace(c)).count();
+        return invalid > 0 && invalid * 50 >= text.length();
+    }
+
+    static boolean isPageContinuation(String previous, String next) {
+        if (previous == null || next == null || previous.isBlank() || next.isBlank()) return false;
+        String end = previous.stripTrailing();
+        int first = next.stripLeading().codePointAt(0);
+        if (!Character.isLowerCase(first)) return false;
+        int last = end.codePointBefore(end.length());
+        return Character.isLetter(last) || last == '-' && end.length() > 1
+                && Character.isLetter(end.codePointBefore(end.length()-1));
     }
 
     private void ensureReadable(List<EpubExtractor.Chapter> chapters) {

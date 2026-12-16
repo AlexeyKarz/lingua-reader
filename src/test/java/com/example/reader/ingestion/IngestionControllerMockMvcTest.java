@@ -120,7 +120,8 @@ class IngestionControllerMockMvcTest {
                                   "maxSourceChars": 20000,
                                   "chunkMaxChars": 1500,
                                   "contextChars": 500,
-                                  "model": "gpt-4o"
+                                  "model": "gpt-4o",
+                                  "cefrLevel": "A2/B1"
                                 }
                                 """))
                 .andExpect(status().isAccepted())
@@ -141,6 +142,7 @@ class IngestionControllerMockMvcTest {
         assertThat(request.chunkMaxChars()).isEqualTo(1500);
         assertThat(request.contextChars()).isEqualTo(500);
         assertThat(request.model()).isEqualTo("gpt-4o");
+        assertThat(request.cefrLevel()).isEqualTo("A2/B1");
         verifyNoInteractions(uploadStorage);
     }
 

@@ -64,7 +64,7 @@ public class DictionaryRepository {
                         select id, entry_key, source_lang, target_lang, surface, normalized,
                                lemma, part_of_speech, gender, base_surface, base_normalized,
                                form_tags_json::text, definitions_json::text, examples_json::text,
-                               translations_json::text, source_name, source_url
+                               translations_json::text, source_name, source_url, pronunciations_json::text
                         from dictionary_entry
                         where source_lang = ?
                           and normalized = ?
@@ -95,7 +95,8 @@ public class DictionaryRepository {
                         readList(rs.getString("examples_json")),
                         readList(rs.getString("translations_json")),
                         nullToEmpty(rs.getString("source_name")),
-                        nullToEmpty(rs.getString("source_url"))
+                        nullToEmpty(rs.getString("source_url")),
+                        readPronunciations(rs.getString("pronunciations_json"))
                 ),
                 sourceLang,
                 normalized,
@@ -129,5 +130,14 @@ public class DictionaryRepository {
 
     private String nullToEmpty(String value) {
         return value == null ? "" : value;
+    }
+
+    private List<DictionaryPronunciation> readPronunciations(String json) {
+        try {
+            List<DictionaryPronunciation> values = objectMapper.readValue(json, new TypeReference<>() {});
+            return values.stream().filter(value -> value != null && value.ipa() != null && !value.ipa().isBlank()).toList();
+        } catch (Exception e) {
+            return List.of();
+        }
     }
 }

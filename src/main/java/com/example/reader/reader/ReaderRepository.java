@@ -19,7 +19,7 @@ public class ReaderRepository {
     // Small holder for IDs
     public record EditionIds(long workId, long srcEditionId, long tgtEditionId) {}
     public record WorkMeta(String title, String author, String description, String originalLang) {}
-    public record EditionMeta(String translator, String format, boolean aiGenerated) {}
+    public record EditionMeta(String translator, String format, boolean aiGenerated, String cefrLevel) {}
 
     public EditionIds findEditionIds(String bookId, String srcLang, String tgtLang) {
         Long workId = parseWorkId(bookId);
@@ -77,20 +77,22 @@ public class ReaderRepository {
               select e.id
               from edition e join selected_work w on w.id = e.work_id
               where e.lang = :tgt order by e.id desc limit 1
-            ), aligned_source as (
-              select a.edition_src_id as id
+            ), aligned_pair as (
+              select e.id as src_id, t.id as tgt_id
               from alignment a
-              join target t on t.id = a.edition_tgt_id
-              join edition e on e.id = a.edition_src_id and e.lang = :src
-              order by a.id desc limit 1
+              join selected_work w on w.id = a.work_id
+              join edition t on t.id in (a.edition_src_id, a.edition_tgt_id) and t.lang = :tgt
+              join edition e on e.id = case when t.id = a.edition_tgt_id then a.edition_src_id else a.edition_tgt_id end
+                and e.lang = :src
+              order by greatest(e.id, t.id) desc, a.id desc limit 1
             ), latest_source as (
               select e.id
               from edition e join selected_work w on w.id = e.work_id
               where e.lang = :src order by e.id desc limit 1
             )
             select w.id as work_id,
-                   coalesce((select id from aligned_source), (select id from latest_source)) as src_id,
-                   (select id from target) as tgt_id
+                   coalesce((select src_id from aligned_pair), (select id from latest_source)) as src_id,
+                   coalesce((select tgt_id from aligned_pair), (select id from target)) as tgt_id
             from selected_work w
             """.formatted(workPredicate);
     }
@@ -110,16 +112,17 @@ public class ReaderRepository {
     }
 
     public EditionMeta fetchEditionMeta(long editionId) {
-        String sql = "select translator, format, source_uri from edition where id = :editionId";
+        String sql = "select translator, format, source_uri, cefr_level from edition where id = :editionId";
         var params = new MapSqlParameterSource("editionId", editionId);
         return jdbc.query(sql, params, rs -> {
-            if (!rs.next()) return new EditionMeta(null, null, false);
+            if (!rs.next()) return new EditionMeta(null, null, false, null);
             String format = rs.getString("format");
             String sourceUri = rs.getString("source_uri");
             return new EditionMeta(
                     rs.getString("translator"),
                     format,
-                    isAiGenerated(format, sourceUri)
+                    isAiGenerated(format, sourceUri),
+                    rs.getString("cefr_level")
             );
         });
     }
@@ -203,6 +206,14 @@ public class ReaderRepository {
     }
 
 
+    public List<Long> fetchSentenceIds(long editionId, Long bodyStartId) {
+        return jdbc.queryForList("""
+                select id from segment where edition_id = :ed and level = 'sentence'
+                and (:bodyStart is null or id >= :bodyStart) order by id
+                """, new MapSqlParameterSource().addValue("ed", editionId)
+                .addValue("bodyStart", bodyStartId, Types.BIGINT), Long.class);
+    }
+
     public List<SentenceDto> fetchSentencePage(long editionId, Long bodyStartId, int page, int size) {
         int offset = page * size;
 
@@ -246,9 +257,9 @@ public class ReaderRepository {
             return List.of();
         }
 
-        String sql = """
-            select a.left_segment_id, a.right_segment_id, a.score
-            from alignment a
+        String sql = orientedAlignments() + """
+            select a.left_segment_id, a.right_segment_id, a.score, a.group_id
+            from oriented_alignment a
             where a.work_id = :wid
               and a.edition_src_id = :srcEd
               and a.edition_tgt_id = :tgtEd
@@ -269,7 +280,7 @@ public class ReaderRepository {
                 new AlignmentLinkDto(
                         rs.getLong("left_segment_id"),
                         rs.getLong("right_segment_id"),
-                        rs.getDouble("score")
+                        rs.getDouble("score"), rs.getString("group_id")
                 )
         );
     }
@@ -283,9 +294,9 @@ public class ReaderRepository {
     ) {
         if (leftIds.isEmpty()) return List.of();
 
-        String sql = """
-        select a.left_segment_id, a.right_segment_id, a.score
-        from alignment a
+        String sql = orientedAlignments() + """
+        select a.left_segment_id, a.right_segment_id, a.score, a.group_id
+        from oriented_alignment a
         where a.work_id = :wid
           and a.edition_src_id = :srcEd
           and a.edition_tgt_id = :tgtEd
@@ -304,7 +315,7 @@ public class ReaderRepository {
                 new AlignmentLinkDto(
                         rs.getLong("left_segment_id"),
                         rs.getLong("right_segment_id"),
-                        rs.getDouble("score")
+                        rs.getDouble("score"), rs.getString("group_id")
                 )
         );
     }
@@ -317,9 +328,9 @@ public class ReaderRepository {
     ) {
         if (leftIds.isEmpty()) return List.of();
 
-        String sql = """
-        select a.left_segment_id, a.right_segment_id, a.score
-        from alignment a
+        String sql = orientedAlignments() + """
+        select a.left_segment_id, a.right_segment_id, a.score, a.group_id
+        from oriented_alignment a
         where a.work_id = :wid
           and a.edition_src_id = :srcEd
           and a.edition_tgt_id = :tgtEd
@@ -336,11 +347,24 @@ public class ReaderRepository {
                 new AlignmentLinkDto(
                         rs.getLong("left_segment_id"),
                         rs.getLong("right_segment_id"),
-                        rs.getDouble("score")
+                        rs.getDouble("score"), rs.getString("group_id")
                 )
         );
     }
 
+
+    /** Read existing links in either direction without duplicating stored alignments. */
+    private String orientedAlignments() {
+        return """
+                with oriented_alignment as (
+                    select work_id, edition_src_id, edition_tgt_id, left_segment_id, right_segment_id, method, score, group_id
+                    from alignment where work_id = :wid and edition_src_id = :srcEd and edition_tgt_id = :tgtEd
+                    union
+                    select work_id, edition_tgt_id, edition_src_id, right_segment_id, left_segment_id, method, score, group_id
+                    from alignment where work_id = :wid and edition_src_id = :tgtEd and edition_tgt_id = :srcEd
+                )
+                """;
+    }
 
     public List<SentenceDto> fetchSentencesByIds(List<Long> ids) {
         if (ids.isEmpty()) return List.of();

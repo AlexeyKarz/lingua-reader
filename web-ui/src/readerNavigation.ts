@@ -2,6 +2,7 @@ export type CatalogEditionMeta = {
     translator?: string | null
     format?: string | null
     aiGenerated?: boolean
+    cefrLevel?: string | null
 }
 
 export type CatalogEntry = {

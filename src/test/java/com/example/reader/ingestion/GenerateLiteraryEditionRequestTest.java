@@ -6,6 +6,39 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GenerateLiteraryEditionRequestTest {
+    @Test
+    void normalizesGeneratedDictionaryOptionsAndKeepsThemInJobRequest() {
+        var request = new GenerateLiteraryEditionRequest("Story", "en", "el", null, null,
+                null, null, null, null, null, null, null, "A2/B1", true,
+                java.util.Arrays.asList(" EN ", "ru", "EL", "en", null, "")).withDefaults();
+        request.validate();
+        assertThat(request.dictionaryTargetLangs()).containsExactly("en", "ru");
+        assertThat(request.toJobRequest().dictionaryWarmup()).isTrue();
+        assertThat(request.toJobRequest().dictionaryTargetLangs()).containsExactly("en", "ru");
+        var invalid = new GenerateLiteraryEditionRequest("Story", "en", "el", null, null,
+                null, null, null, null, null, null, null, null, true, java.util.List.of("el")).withDefaults();
+        assertThatThrownBy(invalid::validate).hasMessageContaining("dictionaryTargetLangs");
+    }
+
+    @Test
+    void normalizesAdaptationLevelAndKeepsFaithfulCreditSeparate() {
+        var adapted = new GenerateLiteraryEditionRequest("Story", "en", "el", null, null,
+                "AI literary translation", null, null, null, null, null, null, " a2/b1 ").withDefaults();
+        adapted.validate();
+        assertThat(adapted.cefrLevel()).isEqualTo("A2/B1");
+        assertThat(adapted.translator()).isEqualTo("AI adaptation · A2/B1");
+        assertThat(adapted.withDefaults()).isEqualTo(adapted);
+        assertThat(CefrAdaptation.instructions(adapted.cefrLevel()))
+                .contains("upper A2 / early B1", "Do not summarize or abridge", "preserve every event");
+        assertThat(CefrAdaptation.instructions(null)).isEmpty();
+    }
+
+    @Test
+    void rejectsUnsupportedLevelBeforeCallingAi() {
+        var invalid = new GenerateLiteraryEditionRequest("Story", "en", "el", null, null,
+                null, null, null, null, null, null, null, "beginner").withDefaults();
+        assertThatThrownBy(invalid::validate).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("cefrLevel");
+    }
 
     @Test
     void withDefaultsNormalizesFieldsAndBuildsJobRequest() {

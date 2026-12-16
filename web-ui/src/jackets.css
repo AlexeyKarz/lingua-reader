@@ -191,3 +191,50 @@ select, select.input { padding-inline-end: 34px; }
   .reading-appearance { font-size: 13px; }
   .about-section.surface-panel { padding: 20px; }
 }
+/* Ingestion mirrors the reading pair, without exposing every tuning parameter. */
+.ingestion-fields { min-width: 0; border: 0; padding: 0; margin: 0; }
+.ingestion-editions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+.ingestion-edition { min-width: 0; padding: 24px; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); }
+.ingestion-edition > div > .flex { flex-wrap: wrap; }
+.ingestion-edition .input, .ingestion-edition .file-input { width: 100%; min-width: 0; }
+.ingestion-form label, .ingestion-form .muted-copy { font-size: 14px; line-height: 1.6; }
+.ingestion-form label > span:first-child { letter-spacing: .06em; }
+.ingestion-advanced { padding: 12px 0; border-block: 1px solid var(--border); }
+.ingestion-advanced summary { cursor: pointer; font-size: 14px; font-weight: 500; }
+.ingestion-advanced label { display: flex; flex-direction: column; gap: 6px; }
+.ingestion-advanced label:has(input[type="checkbox"]) { flex-direction: row; }
+.ingestion-add { display: flex; flex-direction: column; justify-content: center; gap: 12px; min-height: 220px; padding: 30px; text-align: left; border: 1px dashed var(--border); border-radius: 18px; }
+.ingestion-add > span:first-child { font-family: var(--font-display, Georgia, serif); font-size: 24px; }
+.adaptation-notice { padding: 12px 20px; margin-block: 12px; border: 1px solid var(--border); border-radius: 12px; font-size: 14px; line-height: 1.6; }
+@media (max-width: 800px) {
+  .ingestion-editions { grid-template-columns: minmax(0, 1fr); }
+  .ingestion-edition { padding: 18px; }
+}
+.reader-options { flex-basis: 100%; }
+.reader-options summary { cursor: pointer; color: var(--muted); font-size: 14px; min-height: 44px; padding: 10px 0; }
+.reader-options-content { display: grid; gap: 12px; max-width: 28rem; padding: 12px 0 4px; }
+.reader-options-content .reader-toggle-option { justify-content: flex-start; }
+.reader-tap-mode, .reader-tap-mode .reader-word {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.reader-word {
+  display: inline; padding: 0; margin: 0; border: 0; border-radius: 3px;
+  background: transparent; color: inherit; font: inherit; letter-spacing: inherit;
+  text-align: inherit; cursor: pointer; touch-action: manipulation;
+}
+.reader-word:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.reader-word:active { background: var(--surface-tint); }
+@media (pointer: coarse) {
+  .popover-surface .btn, .popover-surface .btn-secondary, .popover-close-btn { min-height: 44px; }
+  .popover-close-btn { min-width: 44px; }
+  .reader-options .reader-toggle-option, .reader-options .reader-segmented button { min-height: 44px; }
+}
+.popover-surface .dictionary-ipa {
+  font-family: "Noto Sans", "DejaVu Sans", "Arial", sans-serif;
+  font-size: 1.05rem;
+  line-height: 1.5;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+}

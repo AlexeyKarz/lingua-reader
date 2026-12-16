@@ -51,7 +51,8 @@ class PdfExtractorTest {
         }
 
         PdfOcrService ocr = mock(PdfOcrService.class);
-        when(ocr.extractPages(any(PDDocument.class), eq("en"))).thenReturn(List.of(""));
+        when(ocr.extractPageData(any(PDDocument.class), eq("en"), eq(0)))
+                .thenReturn(new PdfOcrService.OcrPage("", new byte[0]));
 
         assertThatThrownBy(() -> extractor(ocr).extract(new FileSystemResource(pdf)))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -66,15 +67,15 @@ class PdfExtractorTest {
             document.save(pdf.toFile());
         }
         PdfOcrService ocr = mock(PdfOcrService.class);
-        when(ocr.extractPages(any(PDDocument.class), eq("el")))
-                .thenReturn(List.of("Αναγνωρισμένο ελληνικό κείμενο."));
+        when(ocr.extractPageData(any(PDDocument.class), eq("el"), eq(0)))
+                .thenReturn(new PdfOcrService.OcrPage("Αναγνωρισμένο ελληνικό κείμενο.", new byte[0]));
 
         EpubExtractor.Doc result = extractor(ocr).extract(new FileSystemResource(pdf), "el");
 
         assertThat(result.chapters().getFirst().paragraphs())
                 .extracting(EpubExtractor.Para::text)
                 .containsExactly("Αναγνωρισμένο ελληνικό κείμενο.");
-        verify(ocr).extractPages(any(PDDocument.class), eq("el"));
+        verify(ocr).extractPageData(any(PDDocument.class), eq("el"), eq(0));
     }
 
     @Test
@@ -86,8 +87,8 @@ class PdfExtractorTest {
         }
         byte[] image = new byte[]{1, 2, 3};
         PdfOcrService ocr = mock(PdfOcrService.class);
-        when(ocr.extractPageData(any(PDDocument.class), eq("el")))
-                .thenReturn(List.of(new PdfOcrService.OcrPage("κρεθάτι", image)));
+        when(ocr.extractPageData(any(PDDocument.class), eq("el"), eq(0)))
+                .thenReturn(new PdfOcrService.OcrPage("κρεθάτι", image));
         var provider = mock(com.example.reader.translate.providers.ProviderClient.class);
         when(provider.cleanOcr("κρεθάτι", image, "el", "vision-model"))
                 .thenReturn("κρεβάτι");
@@ -102,12 +103,65 @@ class PdfExtractorTest {
         assertThat(result.chapters().getFirst().paragraphs())
                 .extracting(EpubExtractor.Para::text)
                 .containsExactly("κρεβάτι");
-        verify(ocr).extractPageData(any(PDDocument.class), eq("el"));
+        verify(ocr).extractPageData(any(PDDocument.class), eq("el"), eq(0));
         verify(provider).cleanOcr("κρεθάτι", image, "el", "vision-model");
     }
 
     private PdfExtractor extractor() {
         return extractor(mock(PdfOcrService.class));
+    }
+
+    @Test
+    void ocrIsSelectedPerPageForMixedPdf() throws Exception {
+        Path pdf = tempDir.resolve("mixed.pdf");
+        try (PDDocument document = new PDDocument()) {
+            addPage(document, "Native text.");
+            document.addPage(new PDPage());
+            document.save(pdf.toFile());
+        }
+        var ocr = mock(PdfOcrService.class);
+        when(ocr.extractPageData(any(), eq("en"), eq(1)))
+                .thenReturn(new PdfOcrService.OcrPage("Scanned text.", new byte[0]));
+        var result = extractor(ocr).extract(new FileSystemResource(pdf), "en");
+        assertThat(result.chapters()).hasSize(2);
+        verify(ocr).extractPageData(any(), eq("en"), eq(1));
+        org.mockito.Mockito.verifyNoMoreInteractions(ocr);
+    }
+
+    @Test
+    void optionalCleanupAlsoProcessesNativeTextWithPageImage() throws Exception {
+        Path pdf = tempDir.resolve("native-cleanup.pdf");
+        try (PDDocument document = new PDDocument()) {
+            addPage(document, "A smal error.");
+            document.save(pdf.toFile());
+        }
+        var ocr = mock(PdfOcrService.class);
+        byte[] image = new byte[]{7};
+        when(ocr.renderPage(any(), eq(0))).thenReturn(image);
+        var provider = mock(com.example.reader.translate.providers.ProviderClient.class);
+        when(provider.cleanOcr("A smal error.", image, "en", "cleanup")).thenReturn("A small error.");
+        var result = new PdfExtractor(new PlayTextExtractor(), ocr, new OcrCleanupService(provider))
+                .extract(new FileSystemResource(pdf), "en", true, "cleanup");
+        assertThat(result.chapters().getFirst().paragraphs().getFirst().text()).isEqualTo("A small error.");
+        verify(provider).cleanOcr("A smal error.", image, "en", "cleanup");
+    }
+
+    @Test
+    void joinsStrongPageContinuationsButNotNewSentencesOrDialogue() throws Exception {
+        Path pdf = tempDir.resolve("continued.pdf");
+        try (PDDocument document = new PDDocument()) {
+            addPage(document, "He did not know what tears");
+            addPage(document, "were. Then he understood.");
+            document.save(pdf.toFile());
+        }
+        var result = extractor().extract(new FileSystemResource(pdf));
+        assertThat(result.chapters().getFirst().paragraphs().getFirst().text())
+                .isEqualTo("He did not know what tears were. Then he understood.");
+        assertThat(PdfExtractor.isPageContinuation("Done.", "new paragraph")).isFalse();
+        assertThat(PdfExtractor.isPageContinuation("A fragment", "New chapter")).isFalse();
+        assertThat(PdfExtractor.isPageContinuation("A fragment", "«dialogue»")).isFalse();
+        assertThat(PdfExtractor.needsOcr("Valid text.")).isFalse();
+        assertThat(PdfExtractor.needsOcr("Bad \ufffd\ufffd text")).isTrue();
     }
 
     private PdfExtractor extractor(PdfOcrService ocr) {

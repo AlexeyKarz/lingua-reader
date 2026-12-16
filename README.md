@@ -161,13 +161,14 @@ npm ci
 npm run lint
 npm run test:unit
 npm run build
-npx playwright install chromium
+npx playwright install chromium webkit
 npm run test:e2e
 ```
 
 The Playwright smoke tests start the Vite preview server and mock API responses
-in the browser. CI installs Chromium with system dependencies before running
-them.
+in the browser. CI installs Chromium and WebKit with system dependencies before
+running them. The WebKit project checks touch-reader flows with an iPhone viewport;
+this is browser emulation, not a substitute for testing native menus on a real iPhone.
 
 ## Production-style Docker deployment
 
@@ -363,6 +364,39 @@ The default source-character guard is 250,000 characters. Generated editions are
 stored with `format=ai-literary`, which the catalog and reader use to show `(AI)`
 labels.
 
+#### Reading an AI translation on the left / CEFR adaptations
+
+Original language, translation source, and reading side are independent. For
+example, keep Oscar Wilde's work marked `en`, upload the English text (or select
+the existing work and use **Saved edition**), and add an AI edition in `el`.
+Choose **Translate from: English** and **Reading level: A2/B1**. Use **Swap
+reading sides** to put Greek on the left and English alongside. Additional
+translation cards may use other languages or levels. Only one card per language
+is allowed in a submission; already-saved editions do not run ingestion again.
+
+With no reading level selected, generation remains a faithful literary translation.
+The optional `cefrLevel` field on generation and estimate requests accepts `A1`,
+`A2`, `A2/B1`, `B1`, `B2`, `C1`, or `C2`. It requests simplified vocabulary and
+grammar without abridging the story. It is an approximate, prompt-based target,
+not an independently assessed CEFR certification. No model or provider changes
+are needed. The adaptation instructions are part of the translation cache key;
+different levels do not reuse faithful-translation results.
+
+CEFR level is saved on the edition and job, restored by **Use metadata**, and
+retained on **Retry**. Catalog and reader identify adaptations, including on the
+left. Default credits distinguish levels (`AI adaptation · A2/B1`) from faithful
+translations, so they are not overwritten. If using a custom translator credit,
+choose a distinct credit for each level. The catalog still groups by language;
+the reader selects the newest aligned pair, not a user-selected edition variant.
+
+Existing alignments can be read in either direction without re-embedding or
+regenerating them. Newly generated links cover every sentence on both sides,
+including when simplification splits a long sentence. Links within a translated
+passage are proportional approximations, not independently verified semantic
+sentence matches. Model, replacement, chunk, and context limits are under
+**Advanced translation settings**; file extraction/dictionary controls and
+edition credits have their own collapsible sections.
+
 Disable the legacy bearer-token path again after script-based ingestion unless
 you actively need it.
 
@@ -547,6 +581,18 @@ export TRANSLATE_PROVIDER=stub # stub | openai | google | ollama
 
 Provider details are configured in `application.yml`:
 
+OpenAI literary translation/adaptation allows 8,192 output tokens per passage
+and a 120-second request timeout by default. Only `incomplete` responses with
+`reason=max_output_tokens` trigger one retry of the same passage at 16,384 tokens;
+partial translations are never accepted. These are output ceilings, not requested
+response lengths. Configure them with `OPENAI_LITERARY_MAX_COMPLETION_TOKENS`,
+`OPENAI_LITERARY_RETRY_MAX_COMPLETION_TOKENS`, and `OPENAI_LITERARY_TIMEOUT_SECONDS`.
+Keep configured budgets within your model's supported output limit. A retry
+makes another billable request. Explicit existing `.env` values override defaults
+(replace a legacy value of `700` if present). The local Compose file now forwards
+these settings and `OPENAI_LITERARY_MODEL`; its fallback remains `OPENAI_MODEL`.
+Word/sentence translation limits and public rate limits are unchanged.
+
 ```yaml
 translate:
   provider: ${TRANSLATE_PROVIDER:stub}  # stub | openai | google | ollama
@@ -557,7 +603,9 @@ translate:
     literaryModel: ${OPENAI_LITERARY_MODEL:${OPENAI_MODEL:gpt-4o-mini}}
     timeoutSeconds: ${OPENAI_TIMEOUT_SECONDS:30}
     maxCompletionTokens: ${OPENAI_MAX_COMPLETION_TOKENS:300}
-    literaryMaxCompletionTokens: ${OPENAI_LITERARY_MAX_COMPLETION_TOKENS:700}
+    literaryMaxCompletionTokens: ${OPENAI_LITERARY_MAX_COMPLETION_TOKENS:8192}
+    literaryRetryMaxCompletionTokens: ${OPENAI_LITERARY_RETRY_MAX_COMPLETION_TOKENS:16384}
+    literaryTimeoutSeconds: ${OPENAI_LITERARY_TIMEOUT_SECONDS:120}
 
   limits:
     enabled: ${TRANSLATE_LIMITS_ENABLED:true}
@@ -616,7 +664,69 @@ proxy_set_header X-Real-IP $remote_addr;
 proxy_set_header X-Forwarded-For $remote_addr;
 ```
 
+### Production alignment worker
+
+Production reprocessing requires `COMPOSE_PROFILES=alignment`,
+`MLR_ALIGNMENT_URL=http://alignment:8091`, and a securely generated
+`MLR_ALIGNMENT_TOKEN` in the host's `.env`. Deployment seeds the persistent model
+cache and checks worker health before replacing the backend. The internal-only
+CPU worker is limited to 1 CPU and 1536 MiB RAM. Back up the database and `.env`
+before upgrading; never commit credentials or model/book caches.
+
+### Touch reading
+
+On devices with a coarse primary pointer (phones/tablets), the reader enables
+**Tap words to look up** by default. Tap a word in either edition to open Translate
+or Explain; **Whole sentence** switches the popup to sentence actions. Word lookup
+still includes sentence/alignment context. Normal scrolling and pinch zoom remain
+available; native selection is disabled only within the tappable reading text.
+
+The collapsed **Reading options** section contains this toggle and the mobile
+Stack/Split layout. Turn tap lookup off for ordinary selection/copying; this choice
+is saved on the device. Desktop mouse users keep normal selection by default.
+Front-matter controls appear only on the first page, and only for editions with
+front matter returned by the API.
+
 ### Local dictionary and translation cache
+
+Dictionary word lookup displays IPA transcriptions from Kaikki/Wiktextract
+`sounds[].ipa`, including regional/usage labels and explicit form qualifiers.
+The selected word's pronunciation is shown separately from referenced base-form
+pronunciations; a lemma's IPA is never substituted for an inflected word. Audio
+and non-IPA sound fields are not imported, and AI-only analyses do not invent IPA.
+
+Both the web ingestion dictionary pass and Python importer save pronunciation
+on newly imported entries. For books already in the database, restart the updated
+backend first (it adds the pronunciation column), then enrich existing dictionary
+entries without re-ingesting, translating, embedding, or aligning anything:
+
+```bash
+cd python-embed
+# Set DATABASE_URL (or MLR_DB_*); no paid AI calls.
+.venv/bin/python import_dictionary.py \
+  --jsonl ../dictionaries/el.jsonl.gz --source el --target en \
+  --work "The Happy Prince" --pronunciations-only
+```
+
+Omit `--work` to cover all ingested books in that language, and repeat for each
+dictionary lookup target (`--target ru`, etc.). This mode only merges IPA into
+existing matching dictionary senses; it does not insert entries or change their
+meanings. It also checks referenced base forms, preserves regional variants, and
+is safe to repeat. Do not combine it with `--missing-only`, which skips existing
+entries. If dictionary entries themselves are missing, run the normal dictionary
+import instead. Coverage depends on the dictionary; absence of IPA stays blank.
+
+AI editions also support **Advanced translation settings → Import dictionary
+entries for this AI edition** (opt-in). The pass reads words from the completed
+generated edition, including referenced base forms, using its own language's
+dictionary (for example `el.jsonl.gz` for an English-to-Greek adaptation).
+Translations default to the source and other edition languages, or can be
+specified as comma-separated language codes. It does not use AI or recompute
+embeddings. Dictionary availability is checked before starting generation.
+An import failure after generation leaves the translation readable and records
+a warning in job history; the dictionary-only CLI import below can finish the
+enrichment without paying to regenerate the book. Settings are retained in
+history and retries.
 
 Admin EPUB/TXT ingestion now has an **Import dictionary entries** option. For
 each uploaded source edition, the backend streams `<source-lang>.jsonl` (or
@@ -839,6 +949,7 @@ CREATE TABLE IF NOT EXISTS dictionary_entry (
   definitions_json JSONB NOT NULL DEFAULT '[]'::jsonb,
   examples_json JSONB NOT NULL DEFAULT '[]'::jsonb,
   translations_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  pronunciations_json JSONB NOT NULL DEFAULT '[]'::jsonb,
   source_name TEXT,
   source_url TEXT,
   created_at TIMESTAMP DEFAULT now(),
@@ -913,6 +1024,79 @@ WHERE title = 'Faust (Part I)';
 - Catalog language order follows edition insertion order (array_agg ordered by edition id), so pass editions to `add_book.py` in your preferred source→target order (first = source/left, second = target/right).
 
 ### Realign an existing book without reingestion
+
+The admin UI now offers **Ingestion → Reprocess existing pairs**. Select exact
+edition IDs, then choose:
+
+- **Rebuild alignment** (default): keep text and translations; use the local semantic
+  worker and its versioned embedding cache. No OCR or paid translation requests.
+- **Reprocess uploaded editions**: re-extract selected editions using the current
+  TXT/EPUB/PDF pipeline, embed their new sentences, and rebuild every existing pair
+  sharing those editions. AI translations on the other side are retained.
+- **Regenerate AI translation**: explicitly select the AI edition and its original
+  generation source. Keeps its translator credit/CEFR level and uses current
+  generation defaults. Paid requests require confirmation; preview preparation
+  itself can incur charges, even if the result is never applied.
+
+All three require the optional [local alignment worker](python-embed/README.md#optional-semantic-alignment-for-ai-editions).
+
+Reader pages keep complete alignment groups together, including legacy many-to-one
+links without group IDs. The sentences-per-page setting is a target, not a hard
+cutoff; the API returns `totalPages` and `sourceOffset` for these variable-sized
+pages. This works with existing stored alignments without re-ingestion. Dialogue
+splitting also keeps a lowercase attribution after a closing quotation with its
+sentence (for example, `«Τι παράξενο!» σκέφτηκε.`). That splitter change applies to
+new extraction/generation, not existing stored segments; PDF AI cleanup does not
+re-segment an already generated translation.
+
+The **Inspect extraction (read-only)** button does not require that worker. It
+reports potential OCR debris, encoding damage, repeated PDF page openings,
+punctuation fragments, interrupted page boundaries and unusually long sentences.
+Warnings show neighbouring text and never delete, hide or rewrite content. Short
+names/verse are not treated as errors just because they are short. Counts include
+all hints; details are capped at 200, prioritizing damage over punctuation.
+New uploads also retain a review warning in ingestion history when hints exist.
+
+New AI translations retain exact source/target sentence IDs **and text** for each
+translation batch in `translation_passage`, even when semantic matching falls
+back to positional links. Reprocessing uses these boundaries in either reading
+direction only if they cover both current bodies exactly. Edited, re-extracted,
+partial or legacy editions fall back to the experimental whole-book strategy;
+the preview identifies which strategy was used. Old editions are not silently
+backfilled from approximate links. Re-extraction invalidates affected provenance;
+Apply/Rollback snapshots include it, and provenance changes invalidate stale previews.
+
+They prepare an isolated candidate without changing the live reader. The preview
+shows sentence/match counts and the first 12 groups on each side, not a quality
+guarantee. Download the self-contained HTML comparison to inspect every sentence,
+match and unmatched passage for **all** affected pairs before applying. It contains
+book text, so keep the downloaded file private. **Apply replacement** publishes atomically. **Roll back this run** restores
+the previous IDs, text, embeddings, metadata and alignment links. Both actions
+refuse stale state if the work has changed since preparation/application. Other
+books are not replaced. Publication briefly blocks database writes to the content
+tables; normal reads remain available. Preparation uses the existing background
+ingestion queue and is intended for a single backend instance.
+
+Full-book alignment finds high-confidence monotonic anchors, then aligns bounded
+passages between them. It refuses ambiguous oversized regions instead of forcing
+matches. Limits are 20,000 sentences/4 million characters per edition and a
+15-minute worker HTTP deadline per pair. If it refuses a book, review extraction
+or provide unique **Starts at** fragments in Advanced. Changing a shared edition's
+body start also rebuilds its affected pairs. Existing body markers are preserved;
+if re-extraction changes their sentence, supply a new unique fragment.
+
+Future uploads persist in `./data/ingestion-uploads` locally or the Compose
+`ingestion_uploads` volume (`/data/ingestion-uploads`). The UI lets you attach a
+replacement file when an old temporary upload is gone, without re-entering book
+metadata. Existing temporary files are **not automatically migrated**; old paths
+remain usable while those files still exist. Back up the upload volume alongside
+PostgreSQL. Candidate/rollback snapshots live in `ingestion_reprocess` and currently
+have no automatic retention cleanup; large text/embedding reruns increase database
+size. Dictionary entries and saved vocabulary are not regenerated by this flow;
+reading positions can shift when sentences are re-extracted.
+
+The CLI alternative below still uses its existing DP algorithm, not the new
+semantic-worker preview workflow:
 
 Set `edition.body_start_segment_id` for each edition, then reuse the stored sentence
 segments and embeddings. `embed_sentences.py` is idempotent and can now be scoped to

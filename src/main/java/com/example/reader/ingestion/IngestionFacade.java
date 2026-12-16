@@ -19,15 +19,18 @@ public class IngestionFacade {
     private final PlainTextExtractor plainTextExtractor;
     private final PdfExtractor pdfExtractor;
     private final SegmentWriter writer;
+    private final ExtractionDiagnostics diagnostics;
 
     public IngestionFacade(ResourceLoader loader, EpubExtractor extractor, PlayTextExtractor playTextExtractor,
-                           PlainTextExtractor plainTextExtractor, PdfExtractor pdfExtractor, SegmentWriter writer) {
+                           PlainTextExtractor plainTextExtractor, PdfExtractor pdfExtractor, SegmentWriter writer,
+                           ExtractionDiagnostics diagnostics) {
         this.loader = loader;
         this.extractor = extractor;
         this.playTextExtractor = playTextExtractor;
         this.plainTextExtractor = plainTextExtractor;
         this.pdfExtractor = pdfExtractor;
         this.writer = writer;
+        this.diagnostics = diagnostics;
     }
 
     public IngestionResult ingest(IngestionRequest rawRequest, IngestionProgressSink sink) throws Exception {
@@ -118,7 +121,10 @@ public class IngestionFacade {
         }
 
         publish(sink, "done", "Ingestion completed", chapterCount, paragraphCount, sentenceCount);
-        return new IngestionResult(workId, editionId, chapterCount, paragraphCount, sentenceCount);
+        var report=diagnostics.inspect(editionId);
+        String warning=report.warningCount()==0?null:"Extraction review: "+report.warningCount()
+                +" potential issue(s). Text was preserved. Inspect extraction in Reprocess existing pairs.";
+        return new IngestionResult(workId, editionId, chapterCount, paragraphCount, sentenceCount,warning);
     }
 
     private void publish(IngestionProgressSink sink, String step, String message, int chapters, int paragraphs, int sentences) {

@@ -68,6 +68,8 @@ public class ReaderController {
         String srcEditionTag = "unknown";
         String tgtEditionTag = "unknown";
         Map<String, Object> resp;
+        page = Math.max(0, page);
+        size = Math.max(1, Math.min(1000, size));
 
         // Resolve src if missing: prefer original_lang
         String resolvedSrc = src;
@@ -106,6 +108,8 @@ public class ReaderController {
                 resp.put("alignments", List.of());
                 resp.put("totalSrc", 0);
                 resp.put("totalTgt", 0);
+                resp.put("totalPages", 0);
+                resp.put("sourceOffset", 0);
                 resp.put("targetAiGenerated", false);
                 return resp;
             }
@@ -115,26 +119,26 @@ public class ReaderController {
             long tgtEd  = ids.tgtEditionId();
             ReaderRepository.WorkMeta meta = repo.fetchWorkMeta(workId);
             ReaderRepository.EditionMeta targetMeta = repo.fetchEditionMeta(tgtEd);
+            ReaderRepository.EditionMeta sourceMeta = repo.fetchEditionMeta(srcEd);
             workIdTag = String.valueOf(workId);
             srcEditionTag = String.valueOf(srcEd);
             tgtEditionTag = String.valueOf(tgtEd);
 
-            // 1) page DE normally (using your body_start-aware fetchSentencePage)
+            // Plan boundaries from lightweight IDs/links; fetch only this page's sentence text.
             Long srcBodyStart = repo.findBodyStartSegmentId(srcEd);   // you already added this helper earlier
             Long tgtBodyStart = repo.findBodyStartSegmentId(tgtEd);
 
             int totalSrc = repo.countSentencesFrom(srcEd, srcBodyStart);
             int totalTgt = repo.countSentencesFrom(tgtEd, tgtBodyStart);
 
-            List<SentenceDto> left = repo.fetchSentencePage(srcEd, srcBodyStart, page, size);
-            List<Long> leftIds = left.stream().map(SentenceDto::id).toList();
+            List<Long> sourceIds = repo.fetchSentenceIds(srcEd, srcBodyStart);
 
-            // 2) fetch alignments for just these left IDs
+            // Select one alignment method consistently across the whole book, not page by page.
             List<AlignmentLinkDto> links = repo.fetchAlignmentsForLeftIds(
-                    workId, srcEd, tgtEd, resolvedMethod, leftIds
+                    workId, srcEd, tgtEd, resolvedMethod, sourceIds
             );
 
-            // Fallback: if no alignments for requested method, try any method for this pair
+            // Legacy/reprocessed pairs can have a different method name.
             if (links.isEmpty()) {
                 log.warn("No alignments found for method {} on bookId='{}' {}->{}, falling back to any method",
                         resolvedMethod, bookId, resolvedSrc, tgt);
@@ -145,13 +149,25 @@ public class ReaderController {
                         "tgt", tgt,
                         "method", resolvedMethod
                 ).increment();
-                links = repo.fetchAlignmentsForLeftIdsAnyMethod(workId, srcEd, tgtEd, leftIds);
+                links = repo.fetchAlignmentsForLeftIdsAnyMethod(workId, srcEd, tgtEd, sourceIds);
             }
+
+            var pages = AlignedPagination.pages(sourceIds, links, size);
+            page = Math.min(page, Math.max(0, pages.size() - 1));
+            var slice = pages.isEmpty() ? new AlignedPagination.Slice(0, 0) : pages.get(page);
+            var leftIds = sourceIds.subList(slice.start(), slice.end());
+            List<SentenceDto> left = repo.fetchSentencesByIds(leftIds);
+            var visibleIds = new java.util.HashSet<>(leftIds);
+            boolean pairHasAlignments = !links.isEmpty();
+            links = links.stream().filter(link -> visibleIds.contains(link.leftId())).toList();
 
             List<SentenceDto> right;
 
-            if (links.isEmpty()) {
+            if (!pairHasAlignments) {
                 right = repo.fetchSentencePage(tgtEd, tgtBodyStart, page, size);
+            } else if (links.isEmpty()) {
+                // A genuinely unaligned page must not invent positional counterparts.
+                right = List.of();
             } else {
                 // 3) get the min and max rightId for this page
                 List<Long> rightIds = links.stream()
@@ -180,10 +196,15 @@ public class ReaderController {
             resp.put("targetTranslator", targetMeta.translator());
             resp.put("targetFormat", targetMeta.format());
             resp.put("targetAiGenerated", targetMeta.aiGenerated());
+            resp.put("sourceAiGenerated", sourceMeta.aiGenerated());
+            resp.put("sourceCefrLevel", sourceMeta.cefrLevel());
+            resp.put("targetCefrLevel", targetMeta.cefrLevel());
             resp.put("page", page);
             resp.put("size", size);
             resp.put("totalSrc", totalSrc);
             resp.put("totalTgt", totalTgt);
+            resp.put("totalPages", pages.size());
+            resp.put("sourceOffset", slice.start());
             resp.put("left", left);
             resp.put("right", right);
             resp.put("alignments", links);

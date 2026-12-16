@@ -25,7 +25,7 @@ public class EpubExtractor {
 
     private static final Logger log = LoggerFactory.getLogger(EpubExtractor.class);
     private static final Pattern FALLBACK_SENTENCE_PATTERN =
-            Pattern.compile("[^.!?;\\u037E\\u2026]+(?:[.!?;\\u037E\\u2026]+|$)");
+            Pattern.compile("[^.!?;\\u037E\\u2026]+(?:[.!?;\\u037E\\u2026]+[»”’\\\"')\\]]*|$)");
 
     public record Para(String text, String cfi) {}
     public record Chapter(String title, String cfi, List<Para> paragraphs) {}
@@ -150,7 +150,7 @@ public class EpubExtractor {
             String[] sents = sd.sentDetect(paragraph);
             List<Sent> out = new ArrayList<>(sents.length);
             for (int i=0;i<sents.length;i++) out.add(new Sent(i+1, sents[i].trim(), null));
-            return out;
+            return attachClosingPunctuation(out);
         }
     }
 
@@ -171,6 +171,38 @@ public class EpubExtractor {
         if (out.isEmpty()) {
             out.add(new Sent(1, cleaned, null));
         }
-        return out;
+        return attachClosingPunctuation(out);
+    }
+
+    // Apply to both model-based and fallback segmentation. Do not discard text,
+    // merge dialogue turns, or change the reader's existing persisted segments.
+    private List<Sent> attachClosingPunctuation(List<Sent> input) {
+        List<Sent> result = new ArrayList<>();
+        for (Sent sentence : input) {
+            String text = sentence.text().strip();
+            if (text.isEmpty()) continue;
+            // Some splitters leave a spaced closing quote at the start of the next fragment.
+            Matcher closing = Pattern.compile("^([»”’\"')\\]]+)\\s*(.*)$", Pattern.DOTALL).matcher(text);
+            if (!result.isEmpty() && result.getLast().text().matches("(?s).*[.!?;\\u037E…]$")
+                    && closing.matches()) {
+                Sent previous = result.removeLast();
+                result.add(new Sent(previous.ord(), previous.text() + closing.group(1), previous.cfi()));
+                text = closing.group(2).strip();
+                if (text.isEmpty()) continue;
+            }
+            if (!result.isEmpty() && text.matches("[\\s»”’\\\"')\\].!?;…]+")) {
+                Sent previous = result.removeLast();
+                result.add(new Sent(previous.ord(), previous.text() + text, previous.cfi()));
+            } else if (!result.isEmpty() && Character.isLowerCase(text.codePointAt(0))
+                    && result.getLast().text().matches("(?s).*[.!?;\\u037E…][»”’\"')\\]]+$")) {
+                // Dialogue attribution continues the sentence: «Τι παράξενο!» σκέφτηκε.
+                // Only within this paragraph; never merge a new quoted turn or uppercase sentence.
+                Sent previous = result.removeLast();
+                result.add(new Sent(previous.ord(), previous.text() + " " + text, previous.cfi()));
+            } else {
+                result.add(new Sent(result.size() + 1, text, sentence.cfi()));
+            }
+        }
+        return result;
     }
 }

@@ -99,7 +99,8 @@ public class CatalogRepository {
                        lang,
                        translator,
                        format,
-                       source_uri
+                       source_uri,
+                       cefr_level
                 from edition
                 where work_id = :workId
                 order by lang, id desc
@@ -114,7 +115,8 @@ public class CatalogRepository {
                         meta.put(lang, new CatalogEntry.EditionMeta(
                                 rs.getString("translator"),
                                 format,
-                                isAiGenerated(format, sourceUri)
+                                isAiGenerated(format, sourceUri),
+                                rs.getString("cefr_level")
                         ));
                     }
                     return meta;

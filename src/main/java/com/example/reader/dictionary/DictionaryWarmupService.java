@@ -187,7 +187,15 @@ public class DictionaryWarmupService {
         return terms;
     }
 
+    /** Check availability before starting an expensive AI generation. */
+    public void validateDictionary(String sourceLang) {
+        resolveDictionary(sourceLang);
+    }
+
     private Path resolveDictionary(String sourceLang) {
+        if (sourceLang == null || !sourceLang.matches("[a-z]{2,3}(?:-[a-z0-9]+)*")) {
+            throw new IllegalArgumentException("Invalid dictionary language");
+        }
         List<String> names = List.of(sourceLang + ".jsonl.gz", sourceLang + ".jsonl",
                 sourceLang + "-dictionary.jsonl.gz", sourceLang + "-dictionary.jsonl");
         for (String name : names) {
@@ -224,12 +232,13 @@ public class DictionaryWarmupService {
             }
         }
         addTranslations(translations, root.path("translations"), target, 4);
-        if (definitions.isEmpty() && examples.isEmpty() && translations.isEmpty()) return null;
+        List<DictionaryPronunciation> pronunciations = DictionaryPronunciation.fromSounds(root.path("sounds"));
+        if (definitions.isEmpty() && examples.isEmpty() && translations.isEmpty() && pronunciations.isEmpty()) return null;
         String lemma = text(root, "lemma");
         String pos = text(root, "pos");
         String gender = genders(root);
         return new Entry(word, normalized, lemma, pos, gender, base,
-                DictionaryNormalizer.normalizeWord(base), formTags, definitions, examples, translations);
+                DictionaryNormalizer.normalizeWord(base), formTags, definitions, examples, translations, pronunciations);
     }
 
     private void addTextValues(List<String> output, JsonNode values, int limit) {
@@ -286,18 +295,21 @@ public class DictionaryWarmupService {
         jdbc.update("""
                 insert into dictionary_entry(entry_key, source_lang, target_lang, surface, normalized, lemma,
                   part_of_speech, gender, base_surface, base_normalized, form_tags_json, definitions_json,
-                  examples_json, translations_json, source_name, source_url)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, cast(? as jsonb), cast(? as jsonb), cast(? as jsonb), cast(? as jsonb), ?, ?)
+                  examples_json, translations_json, source_name, source_url, pronunciations_json)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, cast(? as jsonb), cast(? as jsonb), cast(? as jsonb), cast(? as jsonb), ?, ?, cast(? as jsonb))
                 on conflict (entry_key) do update set surface=excluded.surface, lemma=excluded.lemma,
                   part_of_speech=excluded.part_of_speech, gender=excluded.gender,
                   base_surface=excluded.base_surface, base_normalized=excluded.base_normalized,
                   form_tags_json=excluded.form_tags_json, definitions_json=excluded.definitions_json,
                   examples_json=excluded.examples_json, translations_json=excluded.translations_json,
+                  pronunciations_json=(select coalesce(jsonb_agg(distinct value), '[]'::jsonb)
+                    from jsonb_array_elements(dictionary_entry.pronunciations_json || excluded.pronunciations_json)),
                   source_name=excluded.source_name, source_url=excluded.source_url, last_accessed_at=now()
                 """, key, source, target, entry.surface(), entry.normalized(), entry.lemma(), entry.partOfSpeech(),
                 entry.gender(), entry.baseSurface(), entry.baseNormalized(), mapper.writeValueAsString(entry.formTags()),
                 mapper.writeValueAsString(entry.definitions()), mapper.writeValueAsString(entry.examples()),
-                mapper.writeValueAsString(entry.translations()), SOURCE_NAME, SOURCE_URL);
+                mapper.writeValueAsString(entry.translations()), SOURCE_NAME, SOURCE_URL,
+                mapper.writeValueAsString(entry.pronunciations()));
     }
 
     private void publish(IngestionProgressSink sink, String step, String message, int chapters, int paragraphs, int sentences) {
@@ -307,5 +319,6 @@ public class DictionaryWarmupService {
     public record WarmupResult(int terms, long scanned, int imported, Path dictionaryFile) {}
     private record Entry(String surface, String normalized, String lemma, String partOfSpeech, String gender,
                          String baseSurface, String baseNormalized, List<String> formTags,
-                         List<String> definitions, List<String> examples, List<String> translations) {}
+                         List<String> definitions, List<String> examples, List<String> translations,
+                         List<DictionaryPronunciation> pronunciations) {}
 }

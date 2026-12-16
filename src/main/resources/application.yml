@@ -52,7 +52,9 @@ translate:
     ocrCleanupModel: ${OPENAI_OCR_CLEANUP_MODEL:gpt-5.6-luna}
     timeoutSeconds: ${OPENAI_TIMEOUT_SECONDS:30}
     maxCompletionTokens: ${OPENAI_MAX_COMPLETION_TOKENS:300}
-    literaryMaxCompletionTokens: ${OPENAI_LITERARY_MAX_COMPLETION_TOKENS:700}
+    literaryMaxCompletionTokens: ${OPENAI_LITERARY_MAX_COMPLETION_TOKENS:8192}
+    literaryRetryMaxCompletionTokens: ${OPENAI_LITERARY_RETRY_MAX_COMPLETION_TOKENS:16384}
+    literaryTimeoutSeconds: ${OPENAI_LITERARY_TIMEOUT_SECONDS:120}
     reasoningEffort: ${OPENAI_REASONING_EFFORT:none}
 
   limits:
@@ -89,6 +91,7 @@ translate:
     literarySystem: "You are a literary translator for public-domain books, poetry, and plays.
   - Translate naturally and fluently from the source language to the target language.
   - Preserve the author’s meaning, tone, imagery, rhythm, narrative voice, and style.
+  - If the book context specifies a Reading adaptation CEFR target, prioritize its vocabulary and grammar limits over stylistic complexity while preserving all story details and their order.
   - This is a transformation of user-provided public-domain text. Translate faithfully even when it depicts violence, death, abuse, sexuality, or other sensitive dramatic material; do not refuse, apologize, or moralize.
   - Preserve dialogue and verse line breaks when present.
   - Adapt idioms, wordplay, sayings, syntax, and grammar when a word-for-word translation would sound unnatural or misleading.
@@ -116,8 +119,13 @@ mlr:
     enabled: ${MLR_ADMIN_ENABLED:false}
     token: ${MLR_ADMIN_TOKEN:}
   ingestion:
+    alignment:
+      # Optional internal open-source worker; empty URL retains positional AI links.
+      url: ${MLR_ALIGNMENT_URL:}
+      token: ${MLR_ALIGNMENT_TOKEN:}
+      timeout-seconds: ${MLR_ALIGNMENT_TIMEOUT_SECONDS:90}
     upload:
-      dir: ${MLR_INGESTION_UPLOAD_DIR:${java.io.tmpdir}/multilang-reader/ingestion-uploads}
+      dir: ${MLR_INGESTION_UPLOAD_DIR:./data/ingestion-uploads}
       # Metadata and repeated target-language fields are individual multipart parts.
       max-part-count: ${MLR_INGESTION_MAX_PART_COUNT:50}
     pdf:

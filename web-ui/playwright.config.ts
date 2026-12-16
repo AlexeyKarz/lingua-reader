@@ -23,5 +23,10 @@ export default defineConfig({
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
     },
+    {
+      name: 'iphone-webkit',
+      grep: /touch reader/,
+      use: { ...devices['iPhone 13'], browserName: 'webkit' },
+    },
   ],
 })

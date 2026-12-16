@@ -17,6 +17,92 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class IngestionJobServiceTest {
+    private GenerateLiteraryEditionRequest greekWithDictionary() {
+        return new GenerateLiteraryEditionRequest("Story", "en", "el", null, null,
+                null, null, null, null, null, null, null, "A2/B1", true, List.of("en", "ru"));
+    }
+
+    @Test
+    void importsDictionaryFromGeneratedEditionAfterGeneration() throws Exception {
+        var generation = mock(LiteraryEditionGenerationService.class);
+        var dictionary = mock(DictionaryWarmupService.class);
+        var repository = mock(IngestionJobRepository.class);
+        var result = new IngestionResult(1L, 2L, 1, 2, 3);
+        when(repository.createGenerated(any())).thenReturn(90L);
+        when(generation.generate(any(), any())).thenReturn(result);
+        var service = new IngestionJobService(mock(IngestionFacade.class), generation, repository,
+                Runnable::run, mock(ProductEventService.class), dictionary);
+
+        service.startGeneratedLiteraryJob(greekWithDictionary());
+
+        var order = org.mockito.Mockito.inOrder(dictionary, generation, repository);
+        order.verify(dictionary).validateDictionary("el");
+        order.verify(generation).generate(any(), any());
+        order.verify(dictionary).warmup(org.mockito.ArgumentMatchers.eq(2L), org.mockito.ArgumentMatchers.eq("el"),
+                org.mockito.ArgumentMatchers.eq(List.of("en", "ru")), any(),
+                org.mockito.ArgumentMatchers.eq(1), org.mockito.ArgumentMatchers.eq(2), org.mockito.ArgumentMatchers.eq(3));
+        order.verify(repository).markSucceeded(90L, result);
+    }
+
+    @Test
+    void missingDictionaryRejectsBeforeAnyPaidGeneration() {
+        var generation = mock(LiteraryEditionGenerationService.class);
+        var dictionary = mock(DictionaryWarmupService.class);
+        var repository = mock(IngestionJobRepository.class);
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("Greek dictionary missing"))
+                .when(dictionary).validateDictionary("el");
+        var service = new IngestionJobService(mock(IngestionFacade.class), generation, repository,
+                Runnable::run, mock(ProductEventService.class), dictionary);
+        assertThatThrownBy(() -> service.startGeneratedLiteraryJob(greekWithDictionary()))
+                .hasMessage("Greek dictionary missing");
+        org.mockito.Mockito.verifyNoInteractions(generation, repository);
+    }
+
+    @Test
+    void dictionaryFailureKeepsCompletedTranslationAndReportsWarning() throws Exception {
+        var generation = mock(LiteraryEditionGenerationService.class);
+        var dictionary = mock(DictionaryWarmupService.class);
+        var repository = mock(IngestionJobRepository.class);
+        var result = new IngestionResult(1L, 2L, 1, 2, 3);
+        when(repository.createGenerated(any())).thenReturn(90L);
+        when(generation.generate(any(), any())).thenReturn(result);
+        when(dictionary.warmup(org.mockito.ArgumentMatchers.anyLong(), any(), any(), any(), anyInt(), anyInt(), anyInt()))
+                .thenThrow(new IllegalStateException("Unreadable dictionary"));
+        var service = new IngestionJobService(mock(IngestionFacade.class), generation, repository,
+                Runnable::run, mock(ProductEventService.class), dictionary);
+        service.startGeneratedLiteraryJob(greekWithDictionary());
+        verify(repository).markSucceeded(org.mockito.ArgumentMatchers.eq(90L), org.mockito.ArgumentMatchers.eq(result),
+                org.mockito.ArgumentMatchers.contains("Translation saved. Dictionary import warning: Unreadable dictionary"));
+        verify(repository, org.mockito.Mockito.never()).markFailed(org.mockito.ArgumentMatchers.anyLong(), any());
+    }
+    @Test
+    void retryKeepsTheAdaptationLevel() throws Exception {
+        var generation = mock(LiteraryEditionGenerationService.class);
+        var repository = mock(IngestionJobRepository.class);
+        var service = new IngestionJobService(mock(IngestionFacade.class), generation, repository,
+                Runnable::run, mock(ProductEventService.class), mock(DictionaryWarmupService.class));
+        var job = mock(IngestionJob.class);
+        when(job.fileSpec()).thenReturn("ai-literary://en/el/Story");
+        when(job.workTitle()).thenReturn("Story");
+        when(job.lang()).thenReturn("el");
+        when(job.cefrLevel()).thenReturn("A2/B1");
+        when(job.dictionaryWarmup()).thenReturn(true);
+        when(job.dictionaryTargetLangs()).thenReturn(List.of("en", "ru"));
+        when(job.maxSourceChars()).thenReturn(10_000);
+        when(job.chunkMaxChars()).thenReturn(1800);
+        when(repository.findById(90L)).thenReturn(job);
+        when(repository.createGenerated(any())).thenReturn(91L);
+        when(generation.generate(any(), any())).thenReturn(new IngestionResult(1L, 2L, 1, 1, 3));
+        assertThat(service.retryJob(90L)).isEqualTo(91L);
+        var captor = ArgumentCaptor.forClass(GenerateLiteraryEditionRequest.class);
+        verify(generation).generate(captor.capture(), any());
+        assertThat(captor.getValue().cefrLevel()).isEqualTo("A2/B1");
+        assertThat(captor.getValue().sourceLang()).isEqualTo("en");
+        assertThat(captor.getValue().translator()).isEqualTo("AI adaptation · A2/B1");
+        assertThat(captor.getValue().dictionaryWarmup()).isTrue();
+        assertThat(captor.getValue().dictionaryTargetLangs()).containsExactly("en", "ru");
+    }
+
 
     @Test
     void listJobsBoundsHistoryLimit() {

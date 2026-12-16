@@ -16,6 +16,11 @@ public record CatalogEntry(
         public record EditionMeta(
                 String translator,
                 String format,
-                boolean aiGenerated
-        ) {}
+                boolean aiGenerated,
+                String cefrLevel
+        ) {
+                public EditionMeta(String translator, String format, boolean aiGenerated) {
+                        this(translator, format, aiGenerated, null);
+                }
+        }
 }

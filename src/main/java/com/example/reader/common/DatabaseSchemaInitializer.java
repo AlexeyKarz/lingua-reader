@@ -64,6 +64,7 @@ public class DatabaseSchemaInitializer {
                 """);
 
         jdbc.execute("alter table segment add column if not exists speaker text");
+        jdbc.execute("alter table edition add column if not exists cefr_level text");
 
         jdbc.execute("""
                 create table if not exists embedding (
@@ -95,6 +96,23 @@ public class DatabaseSchemaInitializer {
                 )
                 """);
 
+        jdbc.execute("alter table alignment add column if not exists group_id uuid");
+
+        // Exact translation-batch provenance; never infer boundaries from approximate links.
+        jdbc.execute("""
+                create table if not exists translation_passage (
+                  id bigserial primary key,
+                  work_id bigint not null references work(id) on delete cascade,
+                  source_edition_id bigint not null references edition(id) on delete cascade,
+                  target_edition_id bigint not null references edition(id) on delete cascade,
+                  ord integer not null,
+                  source_segments jsonb not null,
+                  target_segments jsonb not null,
+                  version text not null default 'translation-batch-v1',
+                  unique(source_edition_id,target_edition_id,ord)
+                )
+                """);
+
         jdbc.execute("""
                 create table if not exists dictionary_entry (
                   id bigserial primary key,
@@ -122,6 +140,7 @@ public class DatabaseSchemaInitializer {
 
         jdbc.execute("alter table dictionary_entry add column if not exists entry_key text");
         jdbc.execute("alter table dictionary_entry add column if not exists gender text");
+        jdbc.execute("alter table dictionary_entry add column if not exists pronunciations_json jsonb not null default '[]'::jsonb");
         jdbc.execute("alter table dictionary_entry add column if not exists base_surface text");
         jdbc.execute("alter table dictionary_entry add column if not exists base_normalized text");
         jdbc.execute("""

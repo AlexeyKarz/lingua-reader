@@ -33,7 +33,10 @@ public record IngestionJob(
         int sentences,
         Instant createdAt,
         Instant startedAt,
-        Instant finishedAt
+        Instant finishedAt,
+        String cefrLevel,
+        Boolean dictionaryWarmup,
+        java.util.List<String> dictionaryTargetLangs
 ) {
     public IngestionJob(
             long id, String status, String step, String message, String error,
@@ -48,6 +51,6 @@ public record IngestionJob(
                 author, description, publisher, translator, originalLang, "prose",
                 bodyOnly, replaceExisting, maxSourceChars, chunkMaxChars, contextChars,
                 model, false, null, workId, editionId, chapters, paragraphs, sentences,
-                createdAt, startedAt, finishedAt);
+                createdAt, startedAt, finishedAt, null, false, java.util.List.of());
     }
 }

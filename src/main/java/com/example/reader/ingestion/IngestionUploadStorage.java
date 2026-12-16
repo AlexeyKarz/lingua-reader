@@ -43,6 +43,13 @@ public class IngestionUploadStorage {
         }
     }
 
+    public boolean owns(String uri) {
+        try {
+            Path file = Path.of(java.net.URI.create(uri)).toRealPath();
+            return file.getParent().equals(uploadDir.toRealPath()) && Files.isRegularFile(file);
+        } catch (Exception ignored) { return false; }
+    }
+
     private String sanitizeFilename(String filename) {
         String normalizedSeparators = filename.replace('\\', '/');
         int lastSlash = normalizedSeparators.lastIndexOf('/');

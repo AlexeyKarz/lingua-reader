@@ -65,6 +65,9 @@ public class IngestionJobService {
         }
         GenerateLiteraryEditionRequest request = rawRequest.withDefaults();
         request.validate();
+        if (Boolean.TRUE.equals(request.dictionaryWarmup())) {
+            dictionaryWarmupService.validateDictionary(request.targetLang());
+        }
 
         long jobId = jobRepository.createGenerated(request);
         log.info("Literary generation job {} queued for work='{}' source='{}' target='{}'",
@@ -188,7 +191,25 @@ public class IngestionJobService {
             IngestionResult result = generationService.generate(request, (step, message, chapters, paragraphs, sentences) ->
                     jobRepository.updateProgress(jobId, step, message, chapters, paragraphs, sentences)
             );
-            jobRepository.markSucceeded(jobId, result);
+            // Generation has committed before dictionary enrichment begins. An optional
+            // dictionary failure must not make a completed, paid translation look lost.
+            String dictionaryWarning = null;
+            if (Boolean.TRUE.equals(request.dictionaryWarmup())) {
+                try {
+                    dictionaryWarmupService.warmup(result.editionId(), request.targetLang(), request.dictionaryTargetLangs(),
+                            (step, message, chapters, paragraphs, sentences) ->
+                                    jobRepository.updateProgress(jobId, step, message, chapters, paragraphs, sentences),
+                            result.chapters(), result.paragraphs(), result.sentences());
+                } catch (Exception e) {
+                    dictionaryWarning = "Translation saved. Dictionary import warning: "
+                            + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage())
+                            + ". The edition is readable; dictionary import can be run separately without regenerating it.";
+                    log.warn("Dictionary enrichment failed for generated edition {}", result.editionId(), e);
+                }
+            }
+            if (dictionaryWarning == null) jobRepository.markSucceeded(jobId, result);
+            else jobRepository.markSucceeded(jobId, result, dictionaryWarning
+                    + (result.warning() == null ? "" : " " + result.warning()));
             events.record(
                     "generated_literary_job_succeeded",
                     null,
@@ -251,7 +272,10 @@ public class IngestionJobService {
                 maxSourceChars,
                 job.chunkMaxChars(),
                 job.contextChars(),
-                job.model()
+                job.model(),
+                job.cefrLevel(),
+                job.dictionaryWarmup(),
+                job.dictionaryTargetLangs()
         );
         return startGeneratedLiteraryJob(request);
     }

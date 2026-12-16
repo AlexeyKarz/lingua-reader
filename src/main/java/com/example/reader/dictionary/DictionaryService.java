@@ -52,8 +52,15 @@ public class DictionaryService {
         for (DictionaryEntry entry : entries) {
             String key = signature(entry);
             DictionaryEntry current = deduped.get(key);
-            if (current == null || richness(entry) > richness(current)) {
+            if (current == null) {
                 deduped.put(key, entry);
+            } else {
+                List<DictionaryPronunciation> pronunciations = new ArrayList<>(current.pronunciations());
+                for (var pronunciation : entry.pronunciations()) {
+                    if (!pronunciations.contains(pronunciation)) pronunciations.add(pronunciation);
+                }
+                DictionaryEntry preferred = richness(entry) > richness(current) ? entry : current;
+                deduped.put(key, preferred.withPronunciations(pronunciations));
             }
         }
 
@@ -144,6 +151,11 @@ public class DictionaryService {
     }
 
     private void addEntryText(List<String> lines, DictionaryEntry entry) {
+        for (var pronunciation : entry.pronunciations()) {
+            lines.add("IPA: " + pronunciation.ipa()
+                    + (pronunciation.form().isBlank() ? "" : " · form: " + pronunciation.form())
+                    + (pronunciation.tags().isEmpty() ? "" : " (" + String.join(", ", pronunciation.tags()) + ")"));
+        }
         if (!entry.partOfSpeech().isBlank() || !entry.gender().isBlank() || !entry.lemma().isBlank()) {
             StringBuilder header = new StringBuilder();
             if (!entry.partOfSpeech().isBlank()) {

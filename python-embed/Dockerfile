@@ -10,6 +10,7 @@ WORKDIR /work
 
 COPY requirements.txt /work/python-embed/requirements.txt
 RUN python -m pip install --upgrade pip \
+    && python -m pip install torch --index-url https://download.pytorch.org/whl/cpu \
     && python -m pip install -r /work/python-embed/requirements.txt
 
 COPY *.py README.md /work/python-embed/

@@ -12,6 +12,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Assumptions;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -19,8 +21,31 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DictionaryWarmupServiceIntegrationTest extends PostgresIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper mapper;
+    @Autowired DictionaryRepository repository;
+    @Autowired DictionaryService dictionaryService;
 
     @TempDir Path dictionaryDir;
+
+    @Test
+    void pythonImporterEnrichesExistingEntriesInIsolatedPostgres() throws Exception {
+        Path scripts = Path.of("python-embed").toAbsolutePath();
+        Path python = scripts.resolve(".venv/bin/python");
+        Assumptions.assumeTrue(Files.isExecutable(python), "Python importer virtualenv is not installed");
+        var builder = new ProcessBuilder(python.toString(), "-m", "unittest", "test_import_dictionary.py")
+                .directory(scripts.toFile()).redirectErrorStream(true);
+        try (var connection = jdbc.getDataSource().getConnection()) {
+            // Credentials belong only to PostgresIntegrationTest's disposable database.
+            String url = connection.getMetaData().getURL().split("\\?", 2)[0]
+                    .replace("jdbc:postgresql://", "postgresql://mlr:mlr_password@");
+            builder.environment().put("DICTIONARY_TEST_DATABASE_URL", url);
+        }
+        var process = builder.start();
+        boolean finished = process.waitFor(30, TimeUnit.SECONDS);
+        if (!finished) process.destroyForcibly();
+        assertThat(finished).as("Python importer tests finish within 30 seconds").isTrue();
+        String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(process.exitValue()).withFailMessage(output).isZero();
+    }
 
     @Test
     void importsOnlyTermsUsedByTheIngestedEdition() throws Exception {
@@ -40,8 +65,9 @@ class DictionaryWarmupServiceIntegrationTest extends PostgresIntegrationTest {
                 editionId, paragraphId);
 
         Files.writeString(dictionaryDir.resolve("el.jsonl"), """
-                {"word":"ταξίδι","lang_code":"el","pos":"noun","senses":[{"glosses":["μετακίνηση"],"translations":[{"code":"ru","word":"путешествие"}]}]}
-                {"word":"ταξείδι","lang_code":"el","pos":"noun","senses":[{"glosses":["παρωχημένη γραφή του ταξίδι"],"form_of":[{"word":"ταξίδι"}]}]}
+                {"word":"ταξίδι","lang_code":"el","pos":"noun","sounds":[{"ipa":"taˈksi.ði"}],"senses":[{"glosses":["μετακίνηση"],"translations":[{"code":"ru","word":"путешествие"}]}]}
+                {"word":"ταξίδι","lang_code":"el","pos":"noun","sounds":[{"ipa":"taˈksi.ði","tags":["standard"]}],"senses":[{"glosses":["μετακίνηση"],"translations":[{"code":"ru","word":"путешествие"}]}]}
+                {"word":"ταξείδι","lang_code":"el","pos":"noun","sounds":[{"ipa":"taˈksi.ði","raw_tags":["alternative spelling"]}],"senses":[{"glosses":["παρωχημένη γραφή του ταξίδι"],"form_of":[{"word":"ταξίδι"}]}]}
                 {"word":"άσχετο","lang_code":"el","pos":"adj","senses":[{"glosses":["irrelevant"]}]}
                 """);
 
@@ -51,7 +77,19 @@ class DictionaryWarmupServiceIntegrationTest extends PostgresIntegrationTest {
 
         try {
             assertThat(result.terms()).isEqualTo(2);
-            assertThat(result.imported()).isEqualTo(2);
+            assertThat(result.imported()).isEqualTo(3);
+            var entries = repository.findEntries("el", "ru", "ταξείδι");
+            assertThat(entries).hasSize(2);
+            assertThat(entries.stream().filter(entry -> entry.surface().equals("ταξείδι")).findFirst().orElseThrow().pronunciations())
+                    .containsExactly(new DictionaryPronunciation("taˈksi.ði", List.of("alternative spelling"), ""));
+            assertThat(entries.stream().filter(entry -> entry.surface().equals("ταξίδι")).findFirst().orElseThrow().pronunciations())
+                    .containsExactlyInAnyOrder(new DictionaryPronunciation("taˈksi.ði", List.of(), ""),
+                            new DictionaryPronunciation("taˈksi.ði", List.of("standard"), ""));
+            var lookup = dictionaryService.lookup("ταξείδι", "el", "ru");
+            assertThat(lookup.formattedText()).contains("IPA: taˈksi.ði");
+            assertThat(mapper.valueToTree(lookup).path("entries").get(0).path("pronunciations").isArray()).isTrue();
+            // Repeat warmup is idempotent and keeps pronunciation variants already stored.
+            assertThat(service.warmup(editionId, "el", List.of("ru"), null, 1, 1, 1).imported()).isZero();
             assertThat(jdbc.queryForObject(
                     "select translations_json->>0 from dictionary_entry where source_lang='el' and target_lang='ru' and normalized='ταξίδι'",
                     String.class)).isEqualTo("путешествие");

@@ -31,7 +31,8 @@ class TranslateServiceTest {
         DictionaryEntry form = new DictionaryEntry(
                 1L, "key", "el", "ru", "ταξείδι", "ταξείδι", "", "noun", "",
                 "ταξίδι", "ταξίδι", List.of("form-of"), List.of("παρωχημένη γραφή του ταξίδι"),
-                List.of(), List.of(), "Kaikki", "https://kaikki.org/"
+                List.of(), List.of(), "Kaikki", "https://kaikki.org/",
+                List.of(new com.example.reader.dictionary.DictionaryPronunciation("taˈksi.ði", List.of(), ""))
         );
         when(dictionaryService.lookup("ταξείδι", "el", "ru")).thenReturn(new DictionaryLookupResult(
                 true, "ταξείδι\nForm of: ταξίδι", "", "noun", "", "ταξίδι", "ταξίδι",

@@ -21,3 +21,9 @@ perf/parity/snapshots
 ops/deployment/dumps
 tmp
 dictionaries
+.env.backups
+design-previews
+web-ui/design-preview
+data/ingestion-uploads
+python-embed/.model-cache
+python-embed/experiments/results

@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, type JSX} from 'react'
+import {useEffect, useLayoutEffect, useRef, useState, useMemo, type JSX} from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../authContext'
 import { csrfFetch } from '../csrfFetch'
@@ -12,6 +12,9 @@ import {
 } from '../userReaderStateApi'
 import { saveUserVocabularyItem } from '../vocabularyApi'
 import { saveVocabularyItem, type SaveVocabularyInput } from '../vocabularyStorage'
+import DictionaryPronunciations, {type DictionaryPronunciation} from '../DictionaryPronunciations'
+import { highlightedPassageIds, oppositeSentenceIds } from '../readerAlignment'
+import { readerWords } from '../readerWords'
 
 // type Aligned = { left: string[]; right: string[]; bookId: string; src: string; tgt: string }
 
@@ -43,6 +46,7 @@ type AlignmentLink = {
     leftId: number
     rightId: number
     score: number
+    groupId?: string | null
 }
 
 type PageData = {
@@ -55,9 +59,14 @@ type PageData = {
     targetTranslator?: string | null
     targetFormat?: string | null
     targetAiGenerated?: boolean
+    sourceAiGenerated?: boolean
+    sourceCefrLevel?: string | null
+    targetCefrLevel?: string | null
     page: number
     size: number
     totalSrc: number
+    totalPages?: number
+    sourceOffset?: number
     totalTgt: number
     left: Sentence[]
     right: Sentence[]
@@ -95,6 +104,7 @@ type DictionaryEntryDetails = {
     translations?: string[]
     sourceName?: string
     sourceUrl?: string
+    pronunciations?: DictionaryPronunciation[]
 }
 
 type WordTranslationResponse = WordDetails & {
@@ -105,6 +115,7 @@ const DEFAULT_PAGE_SIZE = 20
 const FOLLOW_ALIGNMENT_KEY = 'mlr:reader-follow-alignment'
 const VISUAL_ALIGNMENT_KEY = 'mlr:reader-visual-alignment'
 const MOBILE_PANE_LAYOUT_KEY = 'mlr:reader-mobile-pane-layout'
+const TAP_WORDS_KEY = 'mlr:reader-tap-words'
 
 type MobilePaneLayout = 'stack' | 'split'
 
@@ -202,6 +213,14 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
     const [followAlignment, setFollowAlignment] = useState(() => readBooleanSetting(FOLLOW_ALIGNMENT_KEY, false))
     const [visualAlignment, setVisualAlignment] = useState(() => readBooleanSetting(VISUAL_ALIGNMENT_KEY, false))
     const [mobilePaneLayout, setMobilePaneLayout] = useState<MobilePaneLayout>(() => readMobilePaneLayout())
+    const [tapWords, setTapWords] = useState(() => readBooleanSetting(TAP_WORDS_KEY,
+        window.matchMedia?.('(pointer: coarse)').matches ?? false))
+
+    useEffect(() => {
+        try { window.localStorage.setItem(TAP_WORDS_KEY, String(tapWords)) } catch { /* Device preference only. */ }
+        window.getSelection()?.removeAllRanges()
+        setPop({ kind: 'hidden' })
+    }, [tapWords])
 
     const rangeRef = useRef<Range | null>(null)
 
@@ -210,8 +229,8 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
     const [data, setData] = useState<PageData | null>(null)
     const [info, setInfo] = useState('Ready')
     const totalPages = useMemo(
-        () => (data?.totalSrc ? Math.max(1, Math.ceil(data.totalSrc / size)) : null),
-        [data?.totalSrc, size]
+        () => (data?.totalSrc ? Math.max(1, data.totalPages ?? Math.ceil(data.totalSrc / size)) : null),
+        [data?.totalSrc, data?.totalPages, size]
     )
     const isLastPage = totalPages !== null && page >= totalPages - 1
     const isEmptyPair =
@@ -232,6 +251,8 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
     // map leftId -> rightId for current page
     const [alignMap, setAlignMap] = useState<Map<number, number>>(new Map())
     const [highlightRightId, setHighlightRightId] = useState<number | null>(null)
+    const highlightedRightIds = useMemo(() => highlightedPassageIds(data?.alignments ?? [], highlightRightId),
+        [data?.alignments, highlightRightId])
 
     // Sentence refs support scrolling and optional visual passage alignment.
     const leftRefs = useRef<Record<number, HTMLParagraphElement | null>>({})
@@ -255,16 +276,6 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
         [data?.right]
     )
 
-    const rightToLeftMap = useMemo(() => {
-        const map = new Map<number, number>()
-        data?.alignments?.forEach(link => {
-            if (!map.has(link.rightId)) {
-                map.set(link.rightId, link.leftId)
-            }
-        })
-        return map
-    }, [data?.alignments])
-
     const [expandedGroups, setExpandedGroups] = useState<Set<number>>(new Set())
     const [expandedDictionaryExamples, setExpandedDictionaryExamples] = useState<Set<string>>(new Set())
     const [showGrammarForms, setShowGrammarForms] = useState(false)
@@ -283,11 +294,12 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
     // Popover & positioning
     const [pop, setPop] = useState<PopState>({ kind: 'hidden' })
     const popRef = useRef<HTMLDivElement>(null)
+    const lookupRequestRef = useRef(0)
     const [coords, setCoords] = useState<{ top: number; left: number }>({ top: -9999, left: -9999 })
 
     const [status, setStatus] = useState<'idle' | 'loading' | 'error'>('idle')
 
-    // Panes — LEFT (original/src), RIGHT (translation/tgt)
+    // Panes — LEFT (reading/src), RIGHT (alongside/tgt); either may be an AI edition.
     const leftRef = useRef<HTMLDivElement>(null)
     const rightRef = useRef<HTMLDivElement>(null)
     const leftContentRef = useRef<HTMLDivElement>(null)
@@ -416,7 +428,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                     throw new Error(msg || 'Failed to load page')
                 }
                 const j = (await r.json()) as PageData
-                const fetchedTotalPages = Math.max(1, Math.ceil(j.totalSrc / size))
+                const fetchedTotalPages = Math.max(1, j.totalPages ?? Math.ceil(j.totalSrc / size))
                 if (page >= fetchedTotalPages) {
                     const lastPage = fetchedTotalPages - 1
                     if (pendingPageScroll.current) pendingPageScroll.current = `${readerStorageKey}:${lastPage}:${size}`
@@ -663,11 +675,26 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                     className={
                         'mb-3 transition-colors ' +
                         (side === 'left' ? 'left-sentence cursor-pointer ' : '') +
-                        (highlightRightId === s.id && side === 'right' ? 'right-sentence-highlight' : '')
+                        (highlightedRightIds.has(s.id) && side === 'right' ? 'right-sentence-highlight' : '')
                     }
                     onClick={onSentenceClick ? () => onSentenceClick(s.id) : undefined}
                 >
-                    {s.text}
+                    {tapWords ? readerWords(s.text).map(part => part.word ? (
+                        <button
+                            key={part.offset}
+                            type="button"
+                            className="reader-word"
+                            aria-label={`Look up ${part.text}`}
+                            onClick={event => {
+                                event.stopPropagation()
+                                window.getSelection()?.removeAllRanges()
+                                const range = document.createRange()
+                                range.selectNodeContents(event.currentTarget)
+                                openLookup(side, s.id, part.text, range)
+                                if (side === 'left') setHighlightRightId(alignMap.get(s.id) ?? null)
+                            }}
+                        >{part.text}</button>
+                    ) : part.text) : s.text}
                 </p>
             )
         })
@@ -854,6 +881,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
 
     // Selection handler for each pane
     function handleMouseUp(which: 'left' | 'right') {
+        if (tapWords) return
         const host = which === 'left' ? leftContentRef.current : rightContentRef.current
         if (!host) return
 
@@ -873,11 +901,14 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                 : undefined
 
         const range = sel.getRangeAt(0).cloneRange()
+        openLookup(which, sentenceId, text, range)
+    }
+
+    function openLookup(which: 'left' | 'right', sentenceId: number | undefined, text: string, range: Range) {
+        lookupRequestRef.current++
         rangeRef.current = range
         const rect = range.getBoundingClientRect()
-
-
-        // LEFT pane = original (src) → translate to tgt; RIGHT pane = translation (tgt) → translate to src
+        // Translate selected text into the opposite pane's language, regardless of edition origin.
         const sourceLang = which === 'left' ? src : tgt
         const targetLang = which === 'left' ? tgt : src
 
@@ -886,6 +917,16 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
         setShowGrammarForms(false)
         setLastSavedLookupKey(null)
         setPop({ kind: 'ready', pane: which, sentenceId, text, rect, sourceLang, targetLang })
+    }
+
+    function selectWholeSentence() {
+        if (pop.kind === 'hidden' || pop.sentenceId === undefined) return
+        const sentence = (pop.pane === 'left' ? leftById : rightById).get(pop.sentenceId)
+        const element = (pop.pane === 'left' ? leftRefs : rightRefs).current[pop.sentenceId]
+        if (!sentence || !element) return
+        const range = document.createRange()
+        range.selectNodeContents(element)
+        openLookup(pop.pane, pop.sentenceId, sentence.text, range)
     }
 
     async function doAction(action: PopAction) {
@@ -897,6 +938,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
             (pop.kind === 'result' && pop.action !== action)
 
         if (!canStart) return
+        const requestId = ++lookupRequestRef.current
 
         const { text, sourceLang, targetLang } = pop
         const isWord = isSingleWordSelection(text)
@@ -951,25 +993,18 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                     if (selectedSentence?.text) {
                         selectedSentenceContext = `Selected sentence: ${selectedSentence.text}`
                     }
-                    if (pop.pane === 'left') {
-                        const oppositeId = alignMap.get(pop.sentenceId)
-                        const oppositeSentence = oppositeId ? rightById.get(oppositeId) : undefined
-                        if (oppositeSentence?.text) {
-                            alignedContext = `Aligned translation sentence: ${oppositeSentence.text}`
-                        }
-                    } else {
-                        const oppositeId = rightToLeftMap.get(pop.sentenceId)
-                        const oppositeSentence = oppositeId ? leftById.get(oppositeId) : undefined
-                        if (oppositeSentence?.text) {
-                            alignedContext = `Aligned original sentence: ${oppositeSentence.text}`
-                        }
+                    const matchedIds = oppositeSentenceIds(data?.alignments ?? [], pop.sentenceId, pop.pane)
+                    const counterparts = (pop.pane === 'left' ? data?.right : data?.left) ?? []
+                    const passage = counterparts.filter(sentence => matchedIds.has(sentence.id)).map(sentence => sentence.text).join(' ')
+                    if (passage) {
+                        alignedContext = `Aligned ${pop.pane === 'left' ? tgt : src} passage: ${passage}`
                     }
                 }
 
                 return [
                     `Work: ${data?.title || bookId}`,
                     data?.author ? `Author: ${data.author}` : '',
-                    `Selected side: ${pop.pane === 'left' ? 'original' : 'translation'}`,
+                    `Selected reading side: ${pop.pane} (${pop.pane === 'left' ? src : tgt})`,
                     `Reader pair: ${src.toUpperCase()} → ${tgt.toUpperCase()}`,
                     `Current page: ${page + 1}`,
                     selectedSentenceContext,
@@ -1052,47 +1087,37 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                 throw new Error('Backend returned an empty result')
             }
 
-            setPop(p => (p.kind === 'loading'
+            setPop(p => (lookupRequestRef.current === requestId && p.kind === 'loading'
                     ? { ...p, kind: 'result', result: resultText, action, wordDetails }
                     : p
             ))
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Request failed'
-            setPop(p => (p.kind === 'loading' ? { ...p, kind: 'error', action, errorMessage: message } : p))
+            setPop(p => (lookupRequestRef.current === requestId && p.kind === 'loading' ? { ...p, kind: 'error', action, errorMessage: message } : p))
         }
     }
 
 
-    const ensureFrontMatterLoaded = useCallback(async () => {
-        if (!hasReaderParams) return
-        if (frontMatter !== null) return
-
-        try {
-            setFrontInfo('Loading front matter…')
-            const qs = new URLSearchParams({
-                bookId,
-                src,
-                tgt,
-            })
-            const r = await fetch(`/api/reader/front-matter?${qs}`)
-            const j = await r.json()
-            setFrontMatter({
-                left: (j.left as Sentence[]) ?? [],
-                right: (j.right as Sentence[]) ?? [],
-            })
-            setFrontInfo('')
-        } catch (e) {
-            console.error(e)
-            setFrontInfo('Error loading front matter')
-        }
-    }, [frontMatter, bookId, src, tgt, hasReaderParams])
-
-    // prefetch the front matter
     useEffect(() => {
-        if (!hasReaderParams) return
-        if (page !== 0) return
-        void ensureFrontMatterLoaded()
-    }, [page, ensureFrontMatterLoaded, hasReaderParams])
+        setFrontMatter(null)
+        setShowFrontLeft(false)
+        setShowFrontRight(false)
+        setFrontInfo('')
+        if (!hasReaderParams || page !== 0) return
+        const controller = new AbortController()
+        void (async () => {
+            try {
+                const qs = new URLSearchParams({ bookId, src, tgt })
+                const r = await fetch(`/api/reader/front-matter?${qs}`, { signal: controller.signal })
+                if (!r.ok) throw new Error('Could not load front matter')
+                const j = await r.json()
+                if (!controller.signal.aborted) setFrontMatter({ left: j.left ?? [], right: j.right ?? [] })
+            } catch {
+                if (!controller.signal.aborted) setFrontInfo('Could not check front matter. Reload to try again.')
+            }
+        })()
+        return () => controller.abort()
+    }, [page, bookId, src, tgt, hasReaderParams])
 
     useEffect(() => {
         rangeRef.current = null
@@ -1101,13 +1126,11 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
         setShowGrammarForms(false)
     }, [page, size, bookId, src, tgt])
 
-    async function toggleFrontLeft() {
-        await ensureFrontMatterLoaded()
+    function toggleFrontLeft() {
         setShowFrontLeft(v => !v)
     }
 
-    async function toggleFrontRight() {
-        await ensureFrontMatterLoaded()
+    function toggleFrontRight() {
         setShowFrontRight(v => !v)
     }
 
@@ -1146,6 +1169,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
 
     function normalizeDictionarySurface(value: string | undefined) {
         return (value ?? '')
+            .normalize('NFC')
             .trim()
             .replace(/^[^\p{L}\p{M}]+|[^\p{L}\p{M}]+$/gu, '')
             .toLocaleLowerCase()
@@ -1206,13 +1230,13 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
         return `${entry.id}:${entry.surface}:${entry.partOfSpeech ?? ''}:${entry.baseSurface ?? ''}:${index}`
     }
 
-    function renderDictionarySection(title: string, entries: DictionaryEntryDetails[]) {
+    function renderDictionarySection(title: string, entries: DictionaryEntryDetails[], selectedText: string) {
         if (!entries.length) return null
         return (
             <div className="dictionary-section space-y-3">
                 <div className="dictionary-section-title">{title}</div>
                 <div className="space-y-4">
-                    {entries.map(renderDictionaryEntry)}
+                    {entries.map((entry, index) => renderDictionaryEntry(entry, index, selectedText))}
                 </div>
             </div>
         )
@@ -1239,6 +1263,9 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
 
         return (
             <div className="theme-copy mt-3 space-y-5 text-sm">
+                <DictionaryPronunciations surface={selectedText} values={entries
+                    .filter(entry => normalizeDictionarySurface(entry.surface) === selected)
+                    .flatMap(entry => entry.pronunciations ?? [])} />
                 {(details.aiGenerated || details.baseSurface || details.partOfSpeech || details.gender || !!details.formTags?.length) && (
                     <div className="dictionary-summary">
                         <div className="dictionary-section-title">
@@ -1280,8 +1307,8 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                     </div>
                 )}
 
-                {renderDictionarySection('Main meanings', main)}
-                {renderDictionarySection('Base form', base)}
+                {renderDictionarySection('Main meanings', main, selectedText)}
+                {renderDictionarySection('Base form', base, selectedText)}
 
                 {!!forms.length && (
                     <div className="dictionary-section space-y-3">
@@ -1296,7 +1323,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                         </button>
                         {showGrammarForms && (
                             <div className="space-y-4">
-                                {forms.map(renderDictionaryEntry)}
+                                {forms.map((entry, index) => renderDictionaryEntry(entry, index, selectedText))}
                             </div>
                         )}
                     </div>
@@ -1320,7 +1347,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
         )
     }
 
-    function renderDictionaryEntry(entry: DictionaryEntryDetails, index: number) {
+    function renderDictionaryEntry(entry: DictionaryEntryDetails, index: number, selectedText: string) {
         const meta = [
             entry.partOfSpeech,
             entry.gender ? `gender: ${entry.gender}` : '',
@@ -1342,6 +1369,9 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                     </div>
                     {index > 0 && <span className="muted-copy text-xs">variant {index + 1}</span>}
                 </div>
+
+                {normalizeDictionarySurface(entry.surface) !== normalizeDictionarySurface(selectedText) &&
+                    <DictionaryPronunciations surface={entry.surface} values={entry.pronunciations} />}
 
                 {!!meta.length && (
                     <div className="mt-2 flex flex-wrap gap-2">
@@ -1419,7 +1449,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
     // Close on Escape / background clicks
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setPop({ kind: 'hidden' })
-        const onDown = (e: MouseEvent) => {
+        const onDown = (e: PointerEvent) => {
             const target = e.target as Node
             if (pop.kind === 'hidden') return
             if (popRef.current && popRef.current.contains(target)) return
@@ -1427,8 +1457,8 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
             setPop({ kind: 'hidden' })
         }
         window.addEventListener('keydown', onKey)
-        window.addEventListener('mousedown', onDown)
-        return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('mousedown', onDown) }
+        window.addEventListener('pointerdown', onDown)
+        return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('pointerdown', onDown) }
     }, [pop.kind])
 
     const paneGridClass = `reader-pane-grid ${
@@ -1445,7 +1475,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                                 {src && tgt ? `${src.toUpperCase()} → ${tgt.toUpperCase()}` : 'Reader'}
                             </span>
                             <span className="soft-badge">
-                                Page {page + 1}{data?.totalSrc ? ` / ${Math.max(1, Math.ceil(data.totalSrc / size))}` : ''}
+                                Page {page + 1}{totalPages !== null ? ` / ${totalPages}` : ''}
                             </span>
                             {data?.author && <span className="soft-badge">{data.author}</span>}
                         </div>
@@ -1483,31 +1513,46 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                             />
                             <span>Align passages</span>
                         </label>
-                        <div className="flex items-center gap-2">
-                            <span className="text-xs font-medium muted-copy">Mobile layout</span>
-                            <div className="reader-segmented" role="group" aria-label="Mobile layout">
-                                <button
-                                    type="button"
-                                    className={mobilePaneLayout === 'stack' ? 'reader-segmented-active' : ''}
-                                    aria-pressed={mobilePaneLayout === 'stack'}
-                                    onClick={() => setMobilePaneLayout('stack')}
-                                >
-                                    Stack
-                                </button>
-                                <button
-                                    type="button"
-                                    className={mobilePaneLayout === 'split' ? 'reader-segmented-active' : ''}
-                                    aria-pressed={mobilePaneLayout === 'split'}
-                                    onClick={() => setMobilePaneLayout('split')}
-                                >
-                                    Split
-                                </button>
+                        <details className="reader-options">
+                            <summary>Reading options</summary>
+                            <div className="reader-options-content">
+                                <label className="reader-toggle-option">
+                                    <input type="checkbox" checked={tapWords}
+                                        onChange={event => setTapWords(event.target.checked)} />
+                                    <span>Tap words to look up</span>
+                                </label>
+                                <p className="text-sm muted-copy">Tap or click a word, then choose Translate, Explain or Whole sentence. Turn off for normal text selection and copying. Saved on this device.</p>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs font-medium muted-copy">Mobile layout</span>
+                                    <div className="reader-segmented" role="group" aria-label="Mobile layout">
+                                        <button
+                                            type="button"
+                                            className={mobilePaneLayout === 'stack' ? 'reader-segmented-active' : ''}
+                                            aria-pressed={mobilePaneLayout === 'stack'}
+                                            onClick={() => setMobilePaneLayout('stack')}
+                                        >
+                                            Stack
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className={mobilePaneLayout === 'split' ? 'reader-segmented-active' : ''}
+                                            aria-pressed={mobilePaneLayout === 'split'}
+                                            onClick={() => setMobilePaneLayout('split')}
+                                        >
+                                            Split
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
-                        </div>
+                        </details>
                     </div>
                 </div>
             </section>
 
+            {(data?.sourceCefrLevel || data?.targetCefrLevel) && (
+                <p className="adaptation-notice">AI-adapted language · CEFR is an approximate reading target, not a certified assessment.</p>
+            )}
+            {frontInfo && <p className="mt-3 text-sm muted-copy" role="status">{frontInfo}</p>}
             {status === 'error' && (
                 <div className="theme-danger mt-4 rounded-[24px] border px-4 py-3 text-sm">
                     {errorMsg || 'Could not load this page. Check the language pair or try again.'}
@@ -1526,16 +1571,16 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                 >
                     <div className="reader-pane-header">
                         <div className="select-none">
-                            <div className="soft-badge">Original ({src.toUpperCase()})</div>
+                            <div className="soft-badge">Reading ({src.toUpperCase()}{data?.sourceAiGenerated ? ' - AI' : ''}{data?.sourceCefrLevel ? ` · ${data.sourceCefrLevel} adaptation` : ''})</div>
                             <div className="mt-2 hidden text-sm muted-copy sm:block">
-                                {followAlignment
+                                {tapWords ? 'Tap a word for translation or an explanation.' : followAlignment
                                     ? 'Click highlights and follows the matched translation.'
                                     : 'Click highlights the matched translation.'}
                             </div>
                         </div>
                     </div>
 
-                    {page === 0 && (
+                    {page === 0 && !!frontMatter?.left.length && (
                         <>
                             <div className="mb-4 flex items-center justify-between gap-2 select-none">
                                 <button
@@ -1551,7 +1596,6 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                                                 : ''
                                         }`}
                                 </button>
-                                {frontInfo && <span className="text-[11px] muted-copy">{frontInfo}</span>}
                             </div>
 
                             {showFrontLeft && frontMatter && frontMatter.left.length > 0 && (
@@ -1569,7 +1613,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                     <div
                         ref={leftContentRef}
                         onMouseUp={() => handleMouseUp('left')}
-                        className="select-text"
+                        className={`select-text${tapWords ? ' reader-tap-mode' : ''}`}
                     >
                         {renderSentencesWithChapters(data?.left, 'left', handleLeftSentenceClick)}
                     </div>
@@ -1582,15 +1626,16 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                     <div className="reader-pane-header">
                         <div className="select-none">
                             <div className="soft-badge">
-                                Translation ({tgt.toUpperCase()}{data?.targetAiGenerated ? ' - AI' : ''})
+                                Alongside ({tgt.toUpperCase()}{data?.targetAiGenerated ? ' - AI' : ''}{data?.targetCefrLevel ? ` · ${data.targetCefrLevel} adaptation` : ''})
                             </div>
                             <div className="mt-2 hidden text-sm muted-copy sm:block">
-                                Select text here to translate back or request a short explanation.
+                                {tapWords ? 'Tap a word to translate back or explain; choose Whole sentence for more.'
+                                    : 'Select text here to translate back or request a short explanation.'}
                             </div>
                         </div>
                     </div>
 
-                    {page === 0 && (
+                    {page === 0 && !!frontMatter?.right.length && (
                         <>
                             <div className="mb-4 flex items-center justify-between gap-2 select-none">
                                 <button
@@ -1606,7 +1651,6 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                                                 : ''
                                         }`}
                                 </button>
-                                {frontInfo && <span className="text-[11px] muted-copy">{frontInfo}</span>}
                             </div>
 
                             {showFrontRight && frontMatter && frontMatter.right.length > 0 && (
@@ -1630,7 +1674,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                     <div
                         ref={rightContentRef}
                         onMouseUp={() => handleMouseUp('right')}
-                        className="select-text"
+                        className={`select-text${tapWords ? ' reader-tap-mode' : ''}`}
                     >
                         {(() => {
                             if (!data?.right) return null
@@ -1698,7 +1742,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                             Prev
                         </button>
                         <div className="surface-panel-strong theme-heading rounded-full px-4 py-2 text-sm font-medium">
-                            Page {page + 1}{data?.totalSrc ? ` / ${Math.max(1, Math.ceil(data.totalSrc / size))}` : ''}
+                            Page {page + 1}{totalPages !== null ? ` / ${totalPages}` : ''}
                         </div>
                         <button className="btn" onClick={() => { if (totalPages !== null) changePage(Math.min(totalPages - 1, page + 1)) }} disabled={status === 'loading' || totalPages === null || isLastPage}>
                             Next
@@ -1732,7 +1776,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                             </button>
                             {data?.totalSrc && (
                                 <span className="whitespace-nowrap text-xs muted-copy">
-                                    of {Math.max(1, Math.ceil(data.totalSrc / size))}
+                                    of {totalPages}
                                 </span>
                             )}
                         </div>
@@ -1746,7 +1790,7 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                                 onChange={e => {
                                     const val = Number(e.target.value)
                                     if (!Number.isFinite(val)) return
-                                    const currentOffset = page * size
+                                    const currentOffset = data?.sourceOffset ?? page * size
                                     const newPage = Math.floor(currentOffset / val)
                                     changePage(newPage, val)
                                     setJumpInput(String(newPage + 1))
@@ -1757,14 +1801,15 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                                     <option key={n} value={n}>{n}</option>
                                 ))}
                             </select>
-                            <span className="text-xs muted-copy">Approx. {size} source sentences</span>
+                            <span className="text-xs muted-copy">Approx. {size} source sentences · aligned passages stay together</span>
                         </div>
                     </div>
                 </div>
 
                 <div className="mt-4 flex flex-col gap-2 border-t border-[color:var(--border)] pt-4 text-sm muted-copy md:flex-row md:items-center md:justify-between">
                     <div>
-                        Tip: select a word or sentence for a literal translation. On translated text, request an explanation for grammar or nuance.
+                        {tapWords ? 'Tip: tap a word for Translate or Explain. Choose Whole sentence in the popup for sentence actions. Normal selection is available in Reading options.'
+                            : 'Tip: select a word or sentence for a translation or explanation. On touchscreens, enable Tap words to look up in Reading options.'}
                     </div>
                     <div className="flex flex-col items-start gap-1 md:items-end">
                         <div>{info}</div>
@@ -1777,6 +1822,8 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                 <div
                     ref={popRef}
                     className="fixed z-50"
+                    role="dialog"
+                    aria-label="Text actions"
                     style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
                 >
                     <div className="popover-surface relative w-[min(92vw,40rem)]">
@@ -1802,6 +1849,10 @@ export default function Reader({ typographyKey = '' }: { typographyKey?: string 
                                     <button className="btn" onClick={() => doAction('translate')}>
                                         {isSingleWordSelection(pop.text) ? 'Translate' : 'Literal'}
                                     </button>
+                                    <button className="btn-secondary" onClick={() => doAction('explain')}>Explain</button>
+                                    {isSingleWordSelection(pop.text) && pop.sentenceId !== undefined && (
+                                        <button className="btn-secondary" onClick={selectWholeSentence}>Whole sentence</button>
+                                    )}
                                     {!isSingleWordSelection(pop.text) && (
                                         <button className="btn-secondary" onClick={() => doAction('literary')}>
                                             Natural

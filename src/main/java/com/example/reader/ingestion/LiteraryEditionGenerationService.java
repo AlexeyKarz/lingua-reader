@@ -20,26 +20,47 @@ public class LiteraryEditionGenerationService {
     private final SegmentWriter writer;
     private final EpubExtractor extractor;
     private final TranslateService translateService;
+    private final SemanticAlignmentClient alignmentClient;
+    private final TranslationPassages passages;
 
     public LiteraryEditionGenerationService(
             JdbcTemplate jdbc,
             SegmentWriter writer,
             EpubExtractor extractor,
-            TranslateService translateService
+            TranslateService translateService,
+            SemanticAlignmentClient alignmentClient,
+            TranslationPassages passages
     ) {
         this.jdbc = jdbc;
         this.writer = writer;
         this.extractor = extractor;
         this.translateService = translateService;
+        this.alignmentClient = alignmentClient;
+        this.passages = passages;
     }
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public IngestionResult generate(GenerateLiteraryEditionRequest rawRequest, IngestionProgressSink sink) throws Exception {
+        return generate(rawRequest, sink, null, null);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public IngestionResult regenerate(GenerateLiteraryEditionRequest request, long sourceId, long targetId) throws Exception {
+        return generate(request, null, sourceId, targetId);
+    }
+
+    private IngestionResult generate(GenerateLiteraryEditionRequest rawRequest, IngestionProgressSink sink,
+                                    Long sourceId, Long targetId) throws Exception {
         GenerateLiteraryEditionRequest request = rawRequest.withDefaults();
         request.validate();
 
         publish(sink, "resolve_source", "Resolving source edition", 0, 0, 0);
-        SourceEdition source = sourceEdition(request.workTitle(), request.sourceLang());
+        SourceEdition source = sourceId == null ? sourceEdition(request.workTitle(), request.sourceLang())
+                : jdbc.queryForObject("""
+                    select w.id, e.id, w.title, w.author, e.body_start_segment_id
+                    from edition e join work w on w.id=e.work_id where e.id=? and e.lang=? and w.title=?
+                    """, (rs, row) -> new SourceEdition(rs.getLong(1), rs.getString(3), rs.getString(4),
+                        rs.getLong(2), (Long) rs.getObject(5)), sourceId, request.sourceLang(), request.workTitle());
         List<SourceParagraph> paragraphs = sourceParagraphs(source.editionId(), source.bodyStartSegmentId(), request.bodyOnly());
         Long effectiveBodyStart = request.bodyOnly() ? source.bodyStartSegmentId() : null;
         if (paragraphs.isEmpty()) {
@@ -75,8 +96,10 @@ public class LiteraryEditionGenerationService {
                 request.translator(),
                 request.year(),
                 sourceUri,
-                request.replaceExisting()
+                request.replaceExisting(),
+                request.cefrLevel(), targetId
         );
+        jdbc.update("update edition set cefr_level = ? where id = ?", request.cefrLevel(), editionId);
 
         int chapters = 0;
         int translatedParagraphs = 0;
@@ -86,6 +109,7 @@ public class LiteraryEditionGenerationService {
         Long firstSentenceId = null;
         String previousTranslatedParagraph = "";
         Map<String, String> translatedSpeakers = new HashMap<>();
+        int alignmentFallbacks = 0;
 
         for (TranslationBatch batch : batches) {
             SourceParagraph paragraph = batch.paragraphs().getFirst();
@@ -148,7 +172,7 @@ public class LiteraryEditionGenerationService {
                 generatedSentenceIds.add(sentenceId);
                 sentences++;
             }
-            insertGeneratedAlignments(
+            boolean semanticFailed = insertGeneratedAlignments(
                     source.workId(),
                     source.editionId(),
                     editionId,
@@ -156,8 +180,10 @@ public class LiteraryEditionGenerationService {
                     request.targetLang(),
                     batch.paragraphs().stream().map(SourceParagraph::paragraphId).toList(),
                     generatedSentenceIds,
-                    effectiveBodyStart
+                    effectiveBodyStart,
+                    alignmentFallbacks == 0
             );
+            if (semanticFailed) alignmentFallbacks++;
 
             previousTranslatedParagraph = translatedParagraph;
             translatedParagraphs++;
@@ -178,7 +204,10 @@ public class LiteraryEditionGenerationService {
         }
 
         publish(sink, "done", "Generated literary edition", chapters, translatedParagraphs, sentences);
-        return new IngestionResult(source.workId(), editionId, chapters, translatedParagraphs, sentences);
+        String warning = alignmentFallbacks == 0 ? null : "Semantic alignment was unavailable for "
+                + alignmentFallbacks + " passage(s). Translation is saved; positional matches are approximate. "
+                + "Realignment can be run separately without regenerating the translation.";
+        return new IngestionResult(source.workId(), editionId, chapters, translatedParagraphs, sentences, warning);
     }
 
     public LiteraryGenerationEstimate estimate(GenerateLiteraryEditionRequest rawRequest) {
@@ -203,7 +232,8 @@ public class LiteraryEditionGenerationService {
                 .anyMatch(cp -> cp > 0x024f);
         double charsPerToken = nonLatin ? 2.4 : 4.0;
         int sourceTokens = (int) Math.ceil(characters / charsPerToken);
-        int repeatedPromptTokens = batches * (180 + (int) Math.ceil(request.contextChars() / charsPerToken));
+        int repeatedPromptTokens = batches * (180 + (int) Math.ceil(
+                (request.contextChars() + CefrAdaptation.instructions(request.cefrLevel()).length()) / charsPerToken));
         int inputTokens = sourceTokens + repeatedPromptTokens;
         int outputTokens = (int) Math.ceil(sourceTokens * 1.25);
         int minutes = Math.max(1, (int) Math.ceil(batches * 2.5 / 60.0));
@@ -455,7 +485,7 @@ public class LiteraryEditionGenerationService {
         return null;
     }
 
-    private void insertGeneratedAlignments(
+    private boolean insertGeneratedAlignments(
             long workId,
             long sourceEditionId,
             long generatedEditionId,
@@ -463,20 +493,58 @@ public class LiteraryEditionGenerationService {
             String targetLang,
             List<Long> sourceParagraphIds,
             List<Long> generatedSentenceIds,
-            Long bodyStartSegmentId
+            Long bodyStartSegmentId,
+            boolean trySemantic
     ) {
         List<Long> sourceSentenceIds = sourceParagraphIds.stream()
                 .flatMap(id -> sourceSentenceIds(id, bodyStartSegmentId).stream())
                 .toList();
         if (sourceSentenceIds.isEmpty() || generatedSentenceIds.isEmpty()) {
-            return;
+            return false;
+        }
+
+        passages.record(workId,sourceEditionId,generatedEditionId,
+                alignmentSentences(sourceSentenceIds),alignmentSentences(generatedSentenceIds));
+
+        if (alignmentClient.enabled() && trySemantic) {
+            SemanticAlignmentClient.Response response = null;
+            try {
+                response = alignmentClient.align(alignmentSentences(sourceSentenceIds),
+                        alignmentSentences(generatedSentenceIds), sourceLang, targetLang);
+            } catch (Exception unavailable) {
+                if (unavailable instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Alignment interrupted", unavailable);
+                }
+                // Preserve paid translation. A warning is retained on the completed job.
+            }
+            if (response != null) {
+                String semanticMethod = "ai-semantic-v1-" + response.normalization() + "-" + sourceLang + "-" + targetLang;
+                for (var group : response.groups()) {
+                    if (group.source().isEmpty() || group.target().isEmpty()) continue;
+                    var groupId = java.util.UUID.randomUUID();
+                    for (Long left : group.source()) for (Long right : group.target()) {
+                        jdbc.update("""
+                            insert into alignment(work_id, edition_src_id, edition_tgt_id,
+                              left_segment_id, right_segment_id, method, score, group_id)
+                            values (?, ?, ?, ?, ?, ?, ?, ?)
+                            """, workId, sourceEditionId, generatedEditionId, left, right,
+                                semanticMethod, group.score(), groupId);
+                    }
+                }
+                return false;
+            }
         }
 
         String method = "ai-literary-v1-" + sourceLang + "-" + targetLang;
         int sourceLast = sourceSentenceIds.size() - 1;
         int targetLast = generatedSentenceIds.size() - 1;
-        for (int i = 0; i < sourceSentenceIds.size(); i++) {
-            int targetIndex = sourceLast == 0 ? 0 : (int) Math.round((double) i * targetLast / sourceLast);
+        // Adaptation often splits one source sentence into several simpler sentences.
+        // Cover both sides so every generated sentence is readable as a left-hand sentence too.
+        int last = Math.max(sourceLast, targetLast);
+        for (int i = 0; i <= last; i++) {
+            int sourceIndex = last == 0 ? 0 : (int) Math.round((double) i * sourceLast / last);
+            int targetIndex = last == 0 ? 0 : (int) Math.round((double) i * targetLast / last);
             jdbc.update(
                     """
                     insert into alignment(
@@ -488,12 +556,19 @@ public class LiteraryEditionGenerationService {
                     workId,
                     sourceEditionId,
                     generatedEditionId,
-                    sourceSentenceIds.get(i),
+                    sourceSentenceIds.get(sourceIndex),
                     generatedSentenceIds.get(targetIndex),
                     method,
-                    1.0
+                    0.0 // A positional approximation is not measured semantic confidence.
             );
         }
+        return alignmentClient.enabled();
+    }
+
+    private List<SemanticAlignmentClient.Sentence> alignmentSentences(List<Long> ids) {
+        return new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc).query(
+                "select id, text from segment where id in (:ids) order by id", Map.of("ids", ids),
+                (rs, row) -> new SemanticAlignmentClient.Sentence(rs.getLong("id"), rs.getString("text")));
     }
 
     private long ensureGeneratedEdition(
@@ -503,7 +578,8 @@ public class LiteraryEditionGenerationService {
             String translator,
             Integer year,
             String sourceUri,
-            boolean replaceExisting
+            boolean replaceExisting,
+            String cefrLevel, Long targetId
     ) {
         List<Long> existing = jdbc.query(
                 """
@@ -512,17 +588,22 @@ public class LiteraryEditionGenerationService {
                 where work_id = ?
                   and lang = ?
                   and translator = ?
+                  and (?::bigint is null or id = ?)
                 order by id desc
                 limit 1
                 """,
                 (rs, rowNum) -> rs.getLong("id"),
                 workId,
                 lang,
-                translator
+                translator, targetId, targetId
         );
 
         if (!existing.isEmpty()) {
             long editionId = existing.getFirst();
+            String existingLevel = jdbc.queryForObject("select cefr_level from edition where id = ?", String.class, editionId);
+            if (!java.util.Objects.equals(existingLevel, cefrLevel)) {
+                throw new IllegalArgumentException("An edition with this translator credit has a different reading level. Use a distinct translator credit to preserve it.");
+            }
             if (!replaceExisting) {
                 Integer count = jdbc.queryForObject(
                         "select count(*) from segment where edition_id = ?",
@@ -551,10 +632,17 @@ public class LiteraryEditionGenerationService {
             return editionId;
         }
 
-        return writer.ensureEdition(workId, lang, publisher, translator, year, sourceUri, "ai-literary");
+        if (targetId != null) throw new IllegalArgumentException("Selected AI edition no longer matches its metadata");
+        // Generated variants share their source URI. Do not use the upload helper's URI-based
+        // deduplication: that would reuse a different reading level or translator credit.
+        return jdbc.queryForObject("""
+                insert into edition(work_id, lang, publisher, translator, year, source_uri, format)
+                values (?, ?, ?, ?, ?, ?, 'ai-literary') returning id
+                """, Long.class, workId, lang, publisher, translator, year, sourceUri);
     }
 
     private void deleteEditionContent(long workId, long editionId) {
+        passages.invalidate(editionId);
         jdbc.update(
                 """
                 delete from alignment
@@ -587,6 +675,7 @@ public class LiteraryEditionGenerationService {
             String previousTranslatedParagraph
     ) {
         List<String> parts = new ArrayList<>();
+        if (request.cefrLevel() != null) parts.add(CefrAdaptation.instructions(request.cefrLevel()));
         parts.add("Work: " + source.title());
         if (source.author() != null && !source.author().isBlank()) {
             parts.add("Author: " + source.author());

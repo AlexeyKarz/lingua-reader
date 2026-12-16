@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { Link } from 'react-router-dom'
 
 const readerFeatures = [
-    ['Parallel reading', 'Read an original and a translation side by side, with sentence-level links between editions.'],
+    ['Parallel reading', 'Read editions side by side, with sentence-level links in either direction. Your study language can be an original, a translation, or an AI adaptation.'],
     ['Reading assistance', 'Select a word or passage for dictionary details, literal translation, literary translation, or a short explanation.'],
     ['Built for literature', 'Keep chapters, paragraphs, verse sections, and speaker cues meaningful across prose, poetry, and plays.'],
     ['A reader that remembers', 'Save vocabulary and reading progress locally as a guest, or sign in to carry them across devices.'],
@@ -35,7 +35,7 @@ export default function AboutPage() {
                         Read across languages without losing your place.
                     </h2>
                     <p className="mt-5 max-w-2xl text-base leading-8 muted-copy">
-                        Multilang Reader is a parallel literature reader for exploring an original beside one or more translations. Public reading stays open; accounts add synchronisation, while administrative tools stay separate.
+                        Multilang Reader is a parallel literature reader for exploring different language editions together. Choose your study language on either side. Public reading stays open; accounts add synchronisation, while administrative tools stay separate.
                     </p>
                     <div className="mt-7 flex flex-wrap gap-3">
                         <Link className="btn" to="/">Browse books</Link>
@@ -104,7 +104,7 @@ export default function AboutPage() {
                     <article className="subtle-card rounded-[24px] p-5">
                         <h3 className="theme-heading text-lg font-semibold">Literary structure</h3>
                         <p className="mt-2 text-sm leading-7 muted-copy">
-                            OpenNLP sentence models handle prose, while play-aware parsing preserves speakers and verse-like lines. AI translation is optional and records generated editions as such.
+                            OpenNLP sentence models handle prose, while play-aware parsing preserves speakers and verse-like lines. Optional AI generation offers faithful translations or labelled CEFR-targeted adaptations; reading levels are approximate.
                         </p>
                     </article>
                     <article className="subtle-card rounded-[24px] p-5">

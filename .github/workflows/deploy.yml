@@ -62,6 +62,12 @@ jobs:
           TRANSLATE_PROVIDER: stub
         run: ./gradlew test
 
+      - name: Test dictionary and alignment helpers
+        working-directory: python-embed
+        run: |
+          python -m pip install numpy==1.26.4 'psycopg[binary]==3.2.4' python-dotenv==1.0.1
+          python -m unittest discover -s . -p 'test_*.py'
+
       - name: Install frontend dependencies
         working-directory: web-ui
         run: npm ci
@@ -80,7 +86,7 @@ jobs:
 
       - name: Install Playwright browser
         working-directory: web-ui
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium webkit
 
       - name: Run browser smoke tests
         working-directory: web-ui

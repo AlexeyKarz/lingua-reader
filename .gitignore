@@ -8,6 +8,7 @@ out/
 
 ### Environmental Variables ###
 .env
+.env.backups/
 
 ### Eclipse ###
 .apt_generated
@@ -45,6 +46,8 @@ __pycache__/
 /perf/k6/k6-summary.json
 /perf/k6/results/
 /perf/parity/snapshots/
+/python-embed/experiments/results/
+/data/ingestion-uploads/
 
 ### Frontend test outputs ###
 /web-ui/playwright-report/

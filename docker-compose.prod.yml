@@ -14,7 +14,11 @@ services:
     image: multilang-reader-mono:${APP_IMAGE_TAG:-latest}
     restart: unless-stopped
     depends_on:
-      - postgres
+      postgres:
+        condition: service_started
+      alignment:
+        condition: service_healthy
+        required: false
     expose:
       - "8080"
     environment:
@@ -27,7 +31,9 @@ services:
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
       OPENAI_LITERARY_MODEL: ${OPENAI_LITERARY_MODEL:-gpt-6-luna}
       OPENAI_MAX_COMPLETION_TOKENS: ${OPENAI_MAX_COMPLETION_TOKENS:-300}
-      OPENAI_LITERARY_MAX_COMPLETION_TOKENS: ${OPENAI_LITERARY_MAX_COMPLETION_TOKENS:-700}
+      OPENAI_LITERARY_MAX_COMPLETION_TOKENS: ${OPENAI_LITERARY_MAX_COMPLETION_TOKENS:-8192}
+      OPENAI_LITERARY_RETRY_MAX_COMPLETION_TOKENS: ${OPENAI_LITERARY_RETRY_MAX_COMPLETION_TOKENS:-16384}
+      OPENAI_LITERARY_TIMEOUT_SECONDS: ${OPENAI_LITERARY_TIMEOUT_SECONDS:-120}
       OPENAI_REASONING_EFFORT: ${OPENAI_REASONING_EFFORT:-none}
       OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-30}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
@@ -54,8 +60,13 @@ services:
       SERVER_FORWARD_HEADERS_STRATEGY: framework
       MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: ${MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE:-health,info}
       DICTIONARY_DIR: /dictionaries
+      MLR_INGESTION_UPLOAD_DIR: /data/ingestion-uploads
+      MLR_ALIGNMENT_URL: ${MLR_ALIGNMENT_URL:-}
+      MLR_ALIGNMENT_TOKEN: ${MLR_ALIGNMENT_TOKEN:-}
+      MLR_ALIGNMENT_TIMEOUT_SECONDS: ${MLR_ALIGNMENT_TIMEOUT_SECONDS:-90}
     volumes:
       - ${DICTIONARY_DIR:-./dictionaries}:/dictionaries:ro
+      - ingestion_uploads:/data/ingestion-uploads
 
   web:
     build: ./web-ui
@@ -65,6 +76,26 @@ services:
       - app
     ports:
       - "${WEB_PORT:-8080}:80"
+
+  alignment:
+    profiles: ["alignment"]
+    build: ./python-embed
+    restart: unless-stopped
+    mem_limit: 1536m
+    cpus: 1.0
+    entrypoint: ["python", "python-embed/alignment_server.py", "--host", "0.0.0.0", "--cache", "/models/alignment-v1"]
+    environment:
+      MLR_ALIGNMENT_TOKEN: ${MLR_ALIGNMENT_TOKEN:-}
+      MLR_ALIGNMENT_NORMALIZATION: ${MLR_ALIGNMENT_NORMALIZATION:-none}
+    volumes:
+      - ingest_model_cache:/models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health', timeout=3).read()"]
+      interval: 15s
+      timeout: 5s
+      start_period: 120s
+      retries: 5
+    # Internal Docker network only: do not expose this service through nginx.
 
   ingest-runner:
     profiles:
@@ -92,3 +123,4 @@ services:
 volumes:
   postgres_data:
   ingest_model_cache:
+  ingestion_uploads:

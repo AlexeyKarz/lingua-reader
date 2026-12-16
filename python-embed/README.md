@@ -7,6 +7,11 @@ This directory contains the Python helpers used by the monolith ingestion pipeli
 - `align_sentences.py`
 - `align_sentences_dp.py`
 
+Offline, read-only alignment research is available through
+`alignment_experiment.py`. See [the experiment report](experiments/README.md)
+for the December 2026 evaluation, reproducible commands, and local HTML previews.
+It is not part of the production ingestion pipeline.
+
 `add_book.py` is responsible for ingestion and embedding, it:
 
 1. submits ingestion jobs to the running backend
@@ -87,6 +92,101 @@ The generated edition uses secured admin APIs. Prefer an `admin:ingest` scoped
 API token in `MLR_ADMIN_API_TOKEN`; the legacy `MLR_ADMIN_TOKEN` fallback still
 works for older deployments. Use `--generate-dry-run` to estimate paragraphs,
 source characters, and request chunks before calling the translation provider.
+
+## Optional semantic alignment for AI editions
+
+New AI editions can align sentences by meaning within each translated passage,
+instead of distributing links by sentence count. This is **opt-in**: an empty
+`MLR_ALIGNMENT_URL` keeps the existing positional approach. Independently uploaded
+edition pairs still use the existing CLI aligner.
+
+The worker uses the local open-source multilingual MiniLM model, not an LLM or a
+paid API. It supports 1:3, 3:1, 1:4, 4:1 and 2:2 groups (at most four sentences on
+either side and five in total), plus explicit unmatched segments. Long inputs
+are encoded in token-bounded windows rather than silently truncated. A separate
+cache includes the model revision, normalization and windowing version; existing
+database embeddings and displayed book text are untouched.
+
+The backend now persists translation-batch provenance for new AI editions and
+reuses verified boundaries during reprocessing, including when the AI edition is
+on the left. Legacy/edited editions without complete valid provenance still use
+whole-book alignment. The read-only extraction diagnostics in the ingestion UI
+are independent of this worker. See the [December quality experiments](experiments/README.md)
+for the separate, offline-only conservative repair candidate; it is **not** a new
+production default or a claim that every existing pair will improve.
+
+With the model already cached, run from the repository root:
+
+```bash
+python-embed/.venv/bin/python python-embed/alignment_server.py \
+  --cache python-embed/.model-cache/alignment-v1
+```
+
+Set `MLR_ALIGNMENT_URL=http://127.0.0.1:8091` for a backend running on the same host,
+then restart that backend. A Docker backend needs a Docker-reachable worker URL,
+not its own loopback address. `GET /health` checks worker availability.
+
+For Compose, set these values in the private `.env`:
+
+```dotenv
+MLR_ALIGNMENT_URL=http://alignment:8091
+MLR_ALIGNMENT_TOKEN=<a-long-random-shared-secret>
+MLR_ALIGNMENT_TIMEOUT_SECONDS=90
+MLR_ALIGNMENT_NORMALIZATION=none
+```
+
+For **local Compose**, also set `COMPOSE_PROFILES=alignment` in `.env`. Ordinary
+`docker compose up -d` then includes the worker; the local backend waits for its
+health check, and the worker restarts unless explicitly stopped. Without that
+profile the dependency is optional. The model must be seeded once before the
+first start (see below). Production still requires explicitly enabling its profile.
+
+The legacy `add_book.py` CLI launches embedding/alignment scripts as subprocesses.
+The Java web ingestion flow does not launch a Python daemon: new semantic AI
+alignment and reprocessing send requests to this persistent service. Starting
+an ingestion job therefore does **not** start the worker. Loading the model once
+and reusing its cache avoids repeated startup work. The Docker image installs
+CPU-only PyTorch; no GPU or paid translation API is needed for alignment.
+
+The `alignment` profile has no published host port and requires the shared token.
+It does not receive database credentials or translation API keys. On first use,
+populate its model volume explicitly (requires a network download); subsequent
+worker starts load only cached files:
+
+```bash
+docker compose --profile alignment run --rm --entrypoint python alignment -c \
+  "from huggingface_hub import snapshot_download; snapshot_download('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2')"
+docker compose --profile alignment up -d --build alignment app
+```
+
+Use `docker compose -f docker-compose.prod.yml` in place of `docker compose` for
+the production configuration. The profile is not enabled by ordinary deployment
+commands; no existing deployment is changed automatically.
+
+`MLR_ALIGNMENT_NORMALIZATION=polytonic-el-v1` (or the worker's `--normalization`
+option) enables experimental Greek-only breathing-mark normalization while
+preserving stress. Default `none` is safer across mixed corpora. This only changes
+the worker's embedding input, never book text.
+
+The backend validates segment IDs, coverage, group sizes, order and scores before
+storing groups. The reader highlights the matched passage and supplies its visible
+counterpart sentences as word-translation context. Limits are 160 segments and
+30,000 characters per side per request. A failed worker request falls back to
+positional links for that passage and the rest of the job, retaining a completed
+job warning; the paid translation is not discarded. Positional links carry score
+0, not a misleading perfect semantic score. Successful semantic matches can still
+leave unrelated text unaligned.
+
+Nothing retroactively changes existing books automatically. The admin
+**Ingestion → Reprocess existing pairs** flow can now prepare, inspect, apply and
+roll back replacements; see [the application guide](../README.md#realign-an-existing-book-without-reingestion).
+It uses `/align-book` (up to 20,000 segments and 4 million characters per edition)
+and `/embed` (up to 64 segments and 30,000 characters per batch). Book alignment
+derives high-confidence monotonic anchors with blockwise similarity calculations,
+then uses the bounded passage engine between anchors. Insufficient anchors cause
+a safe failure, not proportional forced matching. Whole-book requests can take
+minutes on CPU. The standalone `repair_alignment_preview.py` remains a separate,
+read-only experiment that uses existing links as anchor candidates.
 
 ## Environment
 

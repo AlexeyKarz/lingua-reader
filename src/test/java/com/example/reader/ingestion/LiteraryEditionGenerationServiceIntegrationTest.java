@@ -5,6 +5,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.SpyBean;
+import com.example.reader.translate.TranslateService;
+import com.example.reader.reader.ReaderRepository;
+import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.ArrayList;
@@ -12,6 +16,8 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 @SpringBootTest(properties = {
         "translate.provider=stub",
@@ -26,6 +32,113 @@ class LiteraryEditionGenerationServiceIntegrationTest extends PostgresIntegratio
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @SpyBean
+    TranslateService translateService;
+
+    @SpyBean
+    SemanticAlignmentClient alignmentClient;
+
+    @Test
+    void semanticGroupsArePersistedAndReadableInReverse() throws Exception {
+        doReturn(true).when(alignmentClient).enabled();
+        doAnswer(invocation -> {
+            List<SemanticAlignmentClient.Sentence> source = invocation.getArgument(0);
+            List<SemanticAlignmentClient.Sentence> target = invocation.getArgument(1);
+            return new SemanticAlignmentClient.Response("semantic-passage-v1", "none", List.of(
+                    new SemanticAlignmentClient.Group(source.stream().map(SemanticAlignmentClient.Sentence::id).toList(),
+                            target.stream().map(SemanticAlignmentClient.Sentence::id).toList(), .88)));
+        }).when(alignmentClient).align(anyList(), anyList(), anyString(), anyString());
+        String title = "CI Semantic " + UUID.randomUUID();
+        long work = insertWork(title, "en");
+        long edition = insertEdition(work, "en", "test://semantic", "epub");
+        long chapter = insertSegment(edition, "chapter", 1, null, "Garden");
+        long paragraph = insertSegment(edition, "paragraph", 1, chapter, "He entered, sat, and smiled.");
+        insertSegment(edition, "sentence", 1, paragraph, "He entered, sat, and smiled.");
+        doReturn("Μπήκε. Κάθισε. Χαμογέλασε.").when(translateService).literary(anyString(), eq("en"), eq("el"), anyString(), isNull());
+        var result = service.generate(new GenerateLiteraryEditionRequest(title,"en","el",null,null,null,
+                true,true,10000,1800,600,null), null);
+        var sentences = reader.fetchSentencePage(result.editionId(), null, 0, 20);
+        var links = reader.fetchAlignmentsForLeftIdsAnyMethod(work, result.editionId(), edition,
+                sentences.stream().map(com.example.reader.reader.SentenceDto::id).toList());
+        assertThat(links).hasSize(3);
+        assertThat(links).allSatisfy(link -> { assertThat(link.groupId()).isNotBlank(); assertThat(link.score()).isEqualTo(.88); });
+        assertThat(links.stream().map(com.example.reader.reader.AlignmentLinkDto::groupId).distinct()).hasSize(1);
+        assertThat(result.warning()).isNull();
+        assertThat(jdbc.queryForObject("select count(*) from translation_passage where target_edition_id=?",Integer.class,result.editionId())).isEqualTo(1);
+    }
+
+    @Test
+    void workerFailureDoesNotLosePaidTranslationAndWarnsAboutApproximation() throws Exception {
+        doReturn(true).when(alignmentClient).enabled();
+        doThrow(new IllegalStateException("worker down")).when(alignmentClient).align(anyList(), anyList(), anyString(), anyString());
+        String title = "CI Semantic fallback " + UUID.randomUUID();
+        long work = insertWork(title,"en");
+        long edition = insertEdition(work,"en","test://fallback","epub");
+        long chapter = insertSegment(edition,"chapter",1,null,"Garden");
+        long paragraph = insertSegment(edition,"paragraph",1,chapter,"He entered.");
+        insertSegment(edition,"sentence",1,paragraph,"He entered.");
+        doReturn("Μπήκε.").when(translateService).literary(anyString(),eq("en"),eq("el"),anyString(),isNull());
+        var result = service.generate(new GenerateLiteraryEditionRequest(title,"en","el",null,null,null,
+                true,true,10000,1800,600,null), null);
+        assertThat(result.sentences()).isEqualTo(1);
+        assertThat(result.warning()).contains("approximate", "without regenerating");
+        assertThat(jdbc.queryForObject("select max(score) from alignment where edition_tgt_id=?", Double.class, result.editionId())).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from translation_passage where target_edition_id=?",Integer.class,result.editionId())).isEqualTo(1);
+    }
+
+    @Autowired
+    ReaderRepository reader;
+
+    @Autowired
+    IngestionJobRepository jobs;
+
+    @Test
+    void adaptsEnglishToGreekAndCoversEverySentenceInBothReadingDirections() throws Exception {
+        String title = "CI Adaptation " + UUID.randomUUID();
+        long workId = insertWork(title, "en");
+        long english = insertEdition(workId, "en", "test://english", "epub");
+        long chapter = insertSegment(english, "chapter", 1, null, "The garden");
+        String passage = "The boy entered the garden, saw the tree, and smiled.";
+        long paragraph = insertSegment(english, "paragraph", 1, chapter, passage);
+        long originalSentence = insertSegment(english, "sentence", 1, paragraph, passage);
+        doReturn("Το αγόρι μπήκε στον κήπο. Είδε το δέντρο. Χαμογέλασε.")
+                .when(translateService).literary(eq(passage), eq("en"), eq("el"), anyString(), isNull());
+
+        var request = new GenerateLiteraryEditionRequest(title, "en", "el", null, null,
+                null, true, true, 10_000, 1800, 600, null, "A2/B1", true, List.of("en", "ru")).withDefaults();
+        var result = service.generate(request, null);
+        assertThat(result.sentences()).isEqualTo(3);
+        assertThat(jdbc.queryForObject("select original_lang from work where id = ?", String.class, workId)).isEqualTo("en");
+        assertThat(reader.fetchEditionMeta(result.editionId()).cefrLevel()).isEqualTo("A2/B1");
+        assertThat(reader.fetchEditionMeta(result.editionId()).translator()).isEqualTo("AI adaptation · A2/B1");
+        var greekSentences = reader.fetchSentencePage(result.editionId(), null, 0, 20);
+        var reverseLinks = reader.fetchAlignmentsForLeftIdsAnyMethod(workId, result.editionId(), english,
+                greekSentences.stream().map(com.example.reader.reader.SentenceDto::id).toList());
+        assertThat(reverseLinks).hasSize(3);
+        assertThat(reverseLinks).allSatisfy(link -> assertThat(link.rightId()).isEqualTo(originalSentence));
+        var context = ArgumentCaptor.forClass(String.class);
+        verify(translateService).literary(eq(passage), eq("en"), eq("el"), context.capture(), isNull());
+        assertThat(context.getValue()).contains("CEFR target A2/B1", "Do not summarize or abridge");
+
+        long jobId = jobs.createGenerated(request);
+        try {
+            assertThat(jobs.findById(jobId).cefrLevel()).isEqualTo("A2/B1");
+            assertThat(jobs.findById(jobId).dictionaryWarmup()).isTrue();
+            assertThat(jobs.findById(jobId).dictionaryTargetLangs()).containsExactly("en", "ru");
+            jobs.markSucceeded(jobId, result, "Translation saved. Dictionary import warning: test");
+            assertThat(jobs.findById(jobId).message()).contains("Dictionary import warning");
+            assertThat(jobs.findById(jobId).editionId()).isEqualTo(result.editionId());
+        } finally {
+            jdbc.update("delete from ingestion_job where id = ?", jobId);
+        }
+
+        // A faithful translation gets a different edition, not an overwrite of the adaptation.
+        var faithful = service.generate(new GenerateLiteraryEditionRequest(title, "en", "el", null, null,
+                null, true, true, 10_000, 1800, 600, null), null);
+        assertThat(faithful.editionId()).isNotEqualTo(result.editionId());
+        assertThat(reader.fetchEditionMeta(result.editionId()).cefrLevel()).isEqualTo("A2/B1");
+    }
 
     @AfterEach
     void cleanup() {

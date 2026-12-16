@@ -1,0 +1,65 @@
+{
+  "description": "Agent-reviewed exploratory labels, NOT an independent human benchmark. Zero-based sentence indices after body_start. Labels chosen by reading bilingual text, not model scores. Small adjacent regions, so observations are correlated. Initial variants used fixed parameters; the conservative text variant was added after observing over-grouping. validation_labels were reviewed without inspecting their predicted mappings, after freezing the text variants. The pooled-conservative ablation was added afterward and is exploratory only. No parameter sweep was performed.",
+  "books": {
+    "prince": {
+      "editions": [105, 106],
+      "text_sha256": "826204bfd04e2be2676022ccd63df7b395ca648bf648224df0a95a8025f4b050",
+      "windows": [
+        {"name":"Prince passage 1", "source":[1,31], "target":[1,39]},
+        {"name":"Prince passage 2", "source":[31,80], "target":[39,96]},
+        {"name":"Prince passage 3", "source":[80,120], "target":[96,148]},
+        {"name":"Prince passage 4", "source":[120,163], "target":[148,204]},
+        {"name":"Prince passage 5", "source":[163,173], "target":[204,215]}
+      ],
+      "labels": [
+        [[1],[1]], [[2],[2]], [[3],[3]], [[4],[4,5]], [[5],[6]],
+        [[6],[7]], [[7],[8]], [[8],[9,10]], [[9],[11]], [[10],[12]],
+        [[11],[13,14]], [[12],[15,16]], [[13],[17]], [[14],[18]],
+        [[15],[19,20]], [[16],[21]], [[17],[22]], [[18],[23]], [[19],[24]],
+        [[20],[25]], [[21],[26]], [[22],[27]], [[23],[28]], [[24],[29]],
+        [[25],[30]], [[26],[31]], [[27],[32,33]], [[28],[34,35]], [[29],[36,37]],
+        [[81],[97,98]], [[82],[99]], [[83],[100]], [[84],[101]], [[85],[102]],
+        [[86],[103]], [[87],[104,105]], [[88],[106]], [[89],[107]], [[90],[108]],
+        [[91],[109]], [[92],[110,111,112]], [[93],[113]], [[94],[114]]
+      ],
+      "validation_labels": [
+        [[120],[148,149]], [[121],[150]], [[122],[151]], [[123],[152,153,154]],
+        [[124],[155]], [[125],[156]], [[126],[157]], [[127],[158]], [[128],[159]],
+        [[129],[160]], [[130],[161]], [[131],[162]], [[132],[163]], [[133],[164]],
+        [[134],[165,166]], [[135],[167]], [[136],[168]], [[137],[169]], [[138],[170]], [[139],[171]]
+      ],
+      "excluded": "Unfinished source sentence at 30 and fragment at 31; ambiguous translation of the isolated were. Main narrative excludes title and final non-story line."
+    },
+    "hobbit": {
+      "editions": [100, 101],
+      "text_sha256": "ada0d9d5749187577098b7914f0a9e1f7809be40eef3790bd99070d98f8eeedc",
+      "windows": [
+        {"name":"Hobbit early dialogue", "source":[115,185], "target":[89,150]},
+        {"name":"Hobbit Gollum", "source":[2000,2090], "target":[1741,1825]},
+        {"name":"Hobbit Mountain", "source":[4522,4580], "target":[3910,3956]}
+      ],
+      "labels": [
+        [[115],[89]], [[116],[90]], [[117],[91]], [[118],[92]], [[119],[]],
+        [[120],[93]], [[121],[94]], [[122],[95]], [[123],[96]], [[124],[97]],
+        [[125],[98]], [[126],[99]], [[127],[100]], [[128],[101]], [[129],[102]],
+        [[130],[103]], [[131],[104]], [[132],[105]], [[133],[106]], [[134],[107]],
+        [[2000],[1741]], [[2001],[1742]], [[2002],[1743]], [[2003],[1744]],
+        [[2004],[1745]], [[2005],[1746]], [[2006],[1747]], [[2007],[1748]],
+        [[2008],[1749]], [[2009],[1750]], [[2010],[1751]], [[2011],[1752]],
+        [[2012],[1753]], [[2013],[1754]], [[2014],[1755]], [[2015],[1756]],
+        [[2017],[1759]], [[2018],[1760]], [[2019],[1761]],
+        [[4522],[3910]], [[4523,4524],[3911]], [[4525],[3912]], [[4526],[3913]],
+        [[4527],[3914]], [[4528],[3915]], [[4529],[3916]], [[4530],[3917]],
+        [[4531],[3918]], [[4532],[3919]], [[4533],[3920]],
+        [[4534,4540],[3921]], [[4535],[]], [[4536],[]], [[4537],[]], [[4538],[]],
+        [[4539],[]], [[4541],[3922]]
+      ],
+      "validation_labels": [
+        [[2030],[1772]], [[2031],[1773]], [[2032],[1774]], [[2033],[1775]], [[2034],[]],
+        [[2035],[1776]], [[2036],[1777]], [[2037],[1778]], [[2038],[1779]], [[2039],[1780]],
+        [[2040],[1781]], [[2041],[1782]], [[2042],[1783]], [[2043],[1784]], [[2044],[1785]]
+      ],
+      "excluded": "2016 versus 1757/1758 is ambiguous because the translation drops a repeated It knows. Mountain gold deliberately retains the non-contiguous sentence split by five OCR-artifact segments: no bounded contiguous aligner can solve this without preprocessing. Window edges anchored with readable semantic counterparts."
+    }
+  }
+}

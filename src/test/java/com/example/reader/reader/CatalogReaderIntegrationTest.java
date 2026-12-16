@@ -189,6 +189,17 @@ class CatalogReaderIntegrationTest extends PostgresIntegrationTest {
         JsonNode json = objectMapper.readTree(body);
         assertThat(json.get("left").get(0).get("text").asText()).isEqualTo("Texto fuente.");
         assertThat(json.get("alignments")).hasSize(1);
+
+        // The same stored link must work with AI on the left, even after re-uploading the original.
+        String reversed = mockMvc.perform(get("/api/reader/pages")
+                        .param("bookId", String.valueOf(workId)).param("src", "en").param("tgt", "es")
+                        .param("size", "10"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        JsonNode reverseJson = objectMapper.readTree(reversed);
+        assertThat(reverseJson.get("left").get(0).get("text").asText()).isEqualTo("Target text.");
+        assertThat(reverseJson.get("right").get(0).get("text").asText()).isEqualTo("Texto fuente.");
+        assertThat(reverseJson.get("alignments").get(0).get("leftId").asLong()).isEqualTo(targetSentence);
+        assertThat(reverseJson.get("alignments").get(0).get("rightId").asLong()).isEqualTo(sourceSentence);
     }
 
     private JsonNode findCatalogEntry(String body, long workId) throws Exception {
@@ -216,6 +227,41 @@ class CatalogReaderIntegrationTest extends PostgresIntegrationTest {
         );
         assertThat(id).isNotNull();
         return id;
+    }
+
+    @Test
+    void readerKeepsReverseManyToOneMatchTogetherAndReportsActualPageCount() throws Exception {
+        long work = insertWork("CI Test Group Pages " + UUID.randomUUID(), "en");
+        long en = insertEdition(work, "en"), el = insertEdition(work, "el");
+        long english = insertSegment(en, "sentence", 0, null, "‘That is very strange!’ he thought.");
+        long nextEnglish = insertSegment(en, "sentence", 1, null, "Another sentence.");
+        long title = insertSegment(el, "sentence", 0, null, "Title excluded by body start");
+        long quote = insertSegment(el, "sentence", 1, null, "«Τι παράξενο!»");
+        long thought = insertSegment(el, "sentence", 2, null, "σκέφτηκε.");
+        long nextGreek = insertSegment(el, "sentence", 3, null, "Άλλη πρόταση.");
+        jdbc.update("update edition set body_start_segment_id = ? where id = ?", quote, el);
+        insertAlignment(work, en, el, english, quote, "reprocess-test");
+        insertAlignment(work, en, el, english, thought, "reprocess-test");
+        insertAlignment(work, en, el, nextEnglish, nextGreek, "reprocess-test");
+        // Legacy null group IDs must also work in reverse reading direction.
+        var first = readerPage(work, "el", "en", 0, 1);
+        assertThat(first.get("totalPages").asInt()).isEqualTo(2);
+        assertThat(first.get("left").size()).isEqualTo(2);
+        assertThat(first.get("left").get(0).get("id").asLong()).isEqualTo(quote).isNotEqualTo(title);
+        assertThat(first.get("right").size()).isEqualTo(1);
+        var second = readerPage(work, "el", "en", 1, 1);
+        assertThat(second.get("sourceOffset").asInt()).isEqualTo(2);
+        assertThat(second.get("left").get(0).get("id").asLong()).isEqualTo(nextGreek);
+        assertThat(second.get("right").get(0).get("id").asLong()).isEqualTo(nextEnglish);
+        assertThat(readerPage(work, "el", "en", 99, 1).get("page").asInt()).isEqualTo(1);
+        assertThat(readerPage(work, "en", "el", 0, 1).get("right").size()).isEqualTo(2);
+    }
+
+    private JsonNode readerPage(long work, String src, String tgt, int page, int size) throws Exception {
+        return objectMapper.readTree(mockMvc.perform(get("/api/reader/pages")
+                        .param("bookId", String.valueOf(work)).param("src", src).param("tgt", tgt)
+                        .param("page", String.valueOf(page)).param("size", String.valueOf(size)))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
     }
 
     private long insertEdition(long workId, String lang) {

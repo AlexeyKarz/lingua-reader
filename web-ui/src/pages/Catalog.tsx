@@ -21,13 +21,10 @@ export default function CatalogPage() {
     const getSourceLang = useCallback(getCatalogSourceLang, [])
 
     const matchesFilters = useCallback((book: CatalogEntry, source: string, target: string) => {
-        const resolvedSource = getSourceLang(book)
-        const sourceMatches = source === 'all' || resolvedSource === source
-        const targetMatches =
-            target === 'all' ||
-            (book.langs.includes(target) && target !== resolvedSource)
-        return sourceMatches && targetMatches
-    }, [getSourceLang])
+        return (source === 'all' || book.langs.includes(source))
+            && (target === 'all' || book.langs.includes(target))
+            && (source === 'all' || target === 'all' || source !== target)
+    }, [])
 
     useEffect(() => {
         ;(async () => {
@@ -51,29 +48,29 @@ export default function CatalogPage() {
     const sourceOptions = useMemo(() => {
         const counts = new Map<string, number>()
         books.forEach(book => {
-            const lang = getSourceLang(book)
-            if (targetFilter !== 'all' && !matchesFilters(book, lang, targetFilter)) return
-            counts.set(lang, (counts.get(lang) ?? 0) + 1)
-        })
-        return Array.from(counts.entries())
-            .sort(([a], [b]) => a.localeCompare(b))
-            .map(([lang, count]) => ({ lang, count }))
-    }, [books, targetFilter, getSourceLang, matchesFilters])
-
-    const targetOptions = useMemo(() => {
-        const counts = new Map<string, number>()
-        books.forEach(book => {
-            const resolvedSource = getSourceLang(book)
-            if (sourceFilter !== 'all' && resolvedSource !== sourceFilter) return
             book.langs.forEach(lang => {
-                if (lang === resolvedSource) return
+                if (targetFilter !== 'all' && (lang === targetFilter || !book.langs.includes(targetFilter))) return
                 counts.set(lang, (counts.get(lang) ?? 0) + 1)
             })
         })
         return Array.from(counts.entries())
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([lang, count]) => ({ lang, count }))
-    }, [books, sourceFilter, getSourceLang])
+    }, [books, targetFilter])
+
+    const targetOptions = useMemo(() => {
+        const counts = new Map<string, number>()
+        books.forEach(book => {
+            if (sourceFilter !== 'all' && !book.langs.includes(sourceFilter)) return
+            book.langs.forEach(lang => {
+                if (lang === sourceFilter) return
+                counts.set(lang, (counts.get(lang) ?? 0) + 1)
+            })
+        })
+        return Array.from(counts.entries())
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([lang, count]) => ({ lang, count }))
+    }, [books, sourceFilter])
 
     const filteredBooks = useMemo(
         () =>
@@ -121,15 +118,15 @@ export default function CatalogPage() {
                 </aside>
             </section>
             <section className="library-filters" aria-label="Language filters">
-                <label>Original language
-                    <select aria-label="Original language" value={sourceFilter} onChange={e => setSourceFilter(e.target.value)}>
-                        <option value="all">All originals</option>
+                <label>Read on the left
+                    <select aria-label="Reading language" value={sourceFilter} onChange={e => setSourceFilter(e.target.value)}>
+                        <option value="all">Any reading language</option>
                         {sourceOptions.map(option => <option key={option.lang} value={option.lang}>{languageLabel(option.lang)} ({option.count})</option>)}
                     </select>
                 </label>
-                <label>Translation language
-                    <select aria-label="Translation language" value={targetFilter} onChange={e => setTargetFilter(e.target.value)}>
-                        <option value="all">All translations</option>
+                <label>Read alongside
+                    <select aria-label="Alongside language" value={targetFilter} onChange={e => setTargetFilter(e.target.value)}>
+                        <option value="all">Any alongside language</option>
                         {targetOptions.map(option => <option key={option.lang} value={option.lang}>{languageLabel(option.lang)} ({option.count})</option>)}
                     </select>
                 </label>
@@ -140,12 +137,13 @@ export default function CatalogPage() {
             {status === 'error' && <p className="theme-danger mt-4 border px-4 py-3" role="alert">Could not load catalog. Please refresh to try again.</p>}
             <section className="library-works" aria-label="Books">
                 {filteredBooks.map(book => {
-                    const src = getSourceLang(book)
+                    const preferred = getSourceLang(book)
+                    const src = sourceFilter !== 'all' ? sourceFilter : preferred !== targetFilter ? preferred : book.langs.find(lang => lang !== targetFilter) || preferred
                     return (
                         <article className="library-work" key={book.workId}>
                             <BookJacket book={book} />
                             <div className="work-copy">
-                                <p className="eyebrow">{book.year ? `${book.year} / ` : ''}{languageLabel(src)} original</p>
+                                <p className="eyebrow">{book.year ? `${book.year} / ` : ''}{book.originalLang ? `${languageLabel(book.originalLang)} original` : 'Parallel editions'}</p>
                                 <h2>{book.title}</h2>
                                 <p className="work-author">{book.author || 'Author unavailable'}</p>
                                 {book.description && <p className="work-description">{book.description}</p>}
@@ -156,7 +154,7 @@ export default function CatalogPage() {
                                 {book.langs.filter(lang => lang !== src && (targetFilter === 'all' || lang === targetFilter)).map(tgt => (
                                     <Link key={tgt} to={buildReaderPath({ bookId: String(book.workId), src, tgt })}>
                                         <span>{languageLabel(src)} <span className="pair-slash">/</span> {languageLabel(tgt)}</span>
-                                        {isAiGeneratedEdition(book, tgt) && <small title="AI-generated translation">AI</small>}
+                                        {[src, tgt].filter(lang => isAiGeneratedEdition(book, lang)).map(lang => <small key={lang} title={`${languageLabel(lang)} · AI-generated ${book.editionMeta?.[lang]?.cefrLevel ? 'adaptation' : 'translation'}`}>{book.editionMeta?.[lang]?.cefrLevel ? `AI · ${book.editionMeta[lang].cefrLevel}` : 'AI'}</small>)}
                                         <span className="pair-arrow" aria-hidden="true">↗</span>
                                     </Link>
                                 ))}

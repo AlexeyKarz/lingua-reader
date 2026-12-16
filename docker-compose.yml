@@ -26,6 +26,11 @@ services:
       - TRANSLATE_PROVIDER=${TRANSLATE_PROVIDER:-stub}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - OPENAI_LITERARY_MODEL=${OPENAI_LITERARY_MODEL:-${OPENAI_MODEL:-gpt-4o-mini}}
+      - OPENAI_LITERARY_MAX_COMPLETION_TOKENS=${OPENAI_LITERARY_MAX_COMPLETION_TOKENS:-8192}
+      - OPENAI_LITERARY_RETRY_MAX_COMPLETION_TOKENS=${OPENAI_LITERARY_RETRY_MAX_COMPLETION_TOKENS:-16384}
+      - OPENAI_LITERARY_TIMEOUT_SECONDS=${OPENAI_LITERARY_TIMEOUT_SECONDS:-120}
+      - OPENAI_REASONING_EFFORT=${OPENAI_REASONING_EFFORT:-none}
       - OPENAI_MAX_COMPLETION_TOKENS=${OPENAI_MAX_COMPLETION_TOKENS:-300}
       - OPENAI_TIMEOUT_SECONDS=${OPENAI_TIMEOUT_SECONDS:-30}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
@@ -46,8 +51,35 @@ services:
       - SERVER_FORWARD_HEADERS_STRATEGY=framework
       - MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=${MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE:-health,info}
       - DICTIONARY_DIR=/dictionaries
+      - MLR_INGESTION_UPLOAD_DIR=/data/ingestion-uploads
+      - MLR_ALIGNMENT_URL=${MLR_ALIGNMENT_URL:-}
+      - MLR_ALIGNMENT_TOKEN=${MLR_ALIGNMENT_TOKEN:-}
+      - MLR_ALIGNMENT_TIMEOUT_SECONDS=${MLR_ALIGNMENT_TIMEOUT_SECONDS:-90}
     volumes:
       - ${DICTIONARY_DIR:-./dictionaries}:/dictionaries:ro
+      - ingestion_uploads:/data/ingestion-uploads
+    depends_on:
+      alignment:
+        condition: service_healthy
+        required: false
+
+  alignment:
+    profiles: ["alignment"]
+    restart: unless-stopped
+    build: ./python-embed
+    entrypoint: ["python", "python-embed/alignment_server.py", "--host", "0.0.0.0", "--cache", "/models/alignment-v1"]
+    environment:
+      - MLR_ALIGNMENT_TOKEN=${MLR_ALIGNMENT_TOKEN:-}
+      - MLR_ALIGNMENT_NORMALIZATION=${MLR_ALIGNMENT_NORMALIZATION:-none}
+    volumes:
+      - alignment_models:/models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health', timeout=3).read()"]
+      interval: 15s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+    # Internal Docker network only: no published port.
 
   prometheus:
     image: prom/prometheus:v2.55.1
@@ -76,3 +108,5 @@ services:
 
 volumes:
   postgres_data:
+  alignment_models:
+  ingestion_uploads:

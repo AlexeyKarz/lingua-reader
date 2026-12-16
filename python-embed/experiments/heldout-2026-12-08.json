@@ -1,0 +1,27 @@
+{
+  "description": "45 additional source mappings, reviewed from bilingual text after freezing conservative-repair-v1 thresholds and before inspecting its predictions. Agent-reviewed, not independent human gold. Adjacent examples remain correlated; Hobbit adds two previously unreviewed regions. Prince labels lie inside an existing passage window. No parameter tuning on these labels. A boundary split is deliberately retained rather than excluded.",
+  "books": {
+    "prince": {
+      "windows": [],
+      "heldout_labels": [
+        [[40],[48]], [[41],[49,50,51]], [[42],[52]], [[43],[53]], [[44],[54]],
+        [[45],[55]], [[46],[56]], [[47],[57]], [[48],[58]], [[49],[59,60]],
+        [[50],[61]], [[51],[62]], [[52],[63]], [[53],[64]], [[54],[65,66]],
+        [[55],[67]], [[56],[68]], [[57],[69]]
+      ]
+    },
+    "hobbit": {
+      "windows": [
+        {"name":"Held-out Beorn supper", "source":[3000,3012], "target":[2598,2609]},
+        {"name":"Held-out Bilbo watch", "source":[6000,6015], "target":[5133,5145]}
+      ],
+      "heldout_labels": [
+        [[3000],[2598]], [[3001],[2599]], [[3002],[2600]], [[3003],[2601]], [[3004],[2602]],
+        [[3005,3006],[2603]], [[3007],[2604]], [[3008],[2605]], [[3009],[2606]], [[3010],[2607]], [[3011],[2608]],
+        [[6000],[5133]], [[6001],[5134]], [[6002,6003],[5135]], [[6004],[5136]], [[6005],[5137]],
+        [[6006,6007],[5138]], [[6008],[5139]], [[6009],[5140]], [[6010],[5141]], [[6011],[5142]],
+        [[6012,6013],[5143]], [[6014],[5144]]
+      ]
+    }
+  }
+}

@@ -1,6 +1,8 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { csrfFetch } from '../csrfFetch'
-import { type CatalogEntry } from '../readerNavigation'
+import { buildReaderPath, type CatalogEntry } from '../readerNavigation'
+import { languageLabel } from '../languageLabel'
+import ReprocessingPanel from '../ReprocessingPanel'
 
 const DEFAULT_GENERATED_TRANSLATOR = 'AI literary translation'
 const DEFAULT_GENERATE_MAX_SOURCE_CHARS = '250000'
@@ -19,7 +21,7 @@ type WorkDraft = {
 
 type EditionDraft = {
     id: string
-    mode: 'upload' | 'generate'
+    mode: 'upload' | 'generate' | 'existing'
     lang: string
     sourceLang: string
     publisher: string
@@ -29,9 +31,11 @@ type EditionDraft = {
     chunkMaxChars: string
     contextChars: string
     model: string
+    cefrLevel: string
     replaceExisting: boolean
     contentType: 'prose' | 'play'
     dictionaryWarmup: boolean
+    dictionaryTargetLangs: string
     ocrCleanup: boolean
     ocrCleanupModel: string
 }
@@ -100,6 +104,9 @@ type IngestionJob = {
     chunkMaxChars?: number | null
     contextChars?: number | null
     model?: string | null
+    cefrLevel?: string | null
+    dictionaryWarmup?: boolean | null
+    dictionaryTargetLangs?: string[] | null
     ocrCleanup?: boolean | null
     ocrCleanupModel?: string | null
     workId?: number | null
@@ -149,9 +156,11 @@ function createEditionDraft(): EditionDraft {
         chunkMaxChars: DEFAULT_GENERATE_CHUNK_MAX_CHARS,
         contextChars: DEFAULT_GENERATE_CONTEXT_CHARS,
         model: '',
+        cefrLevel: '',
         replaceExisting: true,
         contentType: 'prose',
         dictionaryWarmup: true,
+        dictionaryTargetLangs: '',
         ocrCleanup: false,
         ocrCleanupModel: '',
     }
@@ -219,7 +228,6 @@ function isGeneratedJob(job: IngestionJob) {
 }
 
 function generatedSourceLang(job: IngestionJob) {
-    if (job.originalLang?.trim()) return normalizeLang(job.originalLang)
     if (!isGeneratedJob(job)) return ''
     const parts = job.fileSpec.slice(GENERATED_FILE_SPEC_PREFIX.length).split('/')
     return normalizeLang(parts[0] ?? '')
@@ -404,7 +412,11 @@ export default function AdminIngestionPage() {
     }
 
     function updateEdition(id: string, patch: Partial<EditionDraft>) {
-        setEditions(current => current.map(edition => edition.id === id ? {...edition, ...patch} : edition))
+        setEditions(current => current.map(edition => edition.id === id ? {
+            ...edition,
+            ...(patch.mode && patch.mode !== edition.mode ? {dictionaryWarmup: patch.mode === 'upload'} : {}),
+            ...patch,
+        } : edition))
         setIngestedDraftIds(current => {
             if (!current.has(id)) return current
             const next = new Set(current)
@@ -420,7 +432,7 @@ export default function AdminIngestionPage() {
     }
 
     function addEdition() {
-        setEditions(current => [...current, createEditionDraft()])
+        setEditions(current => [...current, {...createEditionDraft(), mode: 'generate', dictionaryWarmup: false, sourceLang: current.find(e => e.mode !== 'generate')?.lang || work.originalLang}])
     }
 
     function removeEdition(id: string) {
@@ -454,7 +466,7 @@ export default function AdminIngestionPage() {
         setWork({
             title: catalogWork?.title ?? job.workTitle,
             author: job.author || catalogWork?.author || '',
-            originalLang: job.originalLang || catalogWork?.originalLang || sourceLang || (mode === 'upload' ? job.lang : ''),
+            originalLang: catalogWork?.originalLang || job.originalLang || sourceLang || (mode === 'upload' ? job.lang : ''),
             year: job.year == null ? (catalogWork?.year == null ? '' : String(catalogWork.year)) : String(job.year),
             description: job.description || catalogWork?.description || '',
         })
@@ -470,9 +482,11 @@ export default function AdminIngestionPage() {
             chunkMaxChars: job.chunkMaxChars == null ? DEFAULT_GENERATE_CHUNK_MAX_CHARS : String(job.chunkMaxChars),
             contextChars: job.contextChars == null ? DEFAULT_GENERATE_CONTEXT_CHARS : String(job.contextChars),
             model: job.model && modelCatalog?.models.includes(job.model) ? job.model : '',
+            cefrLevel: job.cefrLevel ?? '',
             replaceExisting: job.replaceExisting ?? true,
             contentType: job.contentType === 'play' ? 'play' : 'prose',
-            dictionaryWarmup: true,
+            dictionaryWarmup: job.dictionaryWarmup ?? mode === 'upload',
+            dictionaryTargetLangs: job.dictionaryTargetLangs?.join(', ') ?? '',
             ocrCleanup: job.ocrCleanup ?? false,
             ocrCleanupModel: job.ocrCleanupModel && modelCatalog?.models.includes(job.ocrCleanupModel)
                 ? job.ocrCleanupModel : '',
@@ -555,6 +569,10 @@ export default function AdminIngestionPage() {
 
         for (const edition of editions) {
             if (!normalizeLang(edition.lang)) return 'Every edition needs a language.'
+            if (edition.mode === 'existing') {
+                if (!selectedCatalogLangs.has(normalizeLang(edition.lang))) return 'Choose a saved language edition of the selected work.'
+                continue
+            }
             if (edition.mode === 'upload') {
                 if (!edition.file) return 'Every uploaded edition needs an EPUB, TXT, or PDF file.'
                 if (!isSupportedBookFile(edition.file)) {
@@ -565,6 +583,15 @@ export default function AdminIngestionPage() {
                 const targetLang = normalizeLang(edition.lang)
                 if (!sourceLang) return 'Every AI-generated edition needs a source language.'
                 if (sourceLang === targetLang) return 'AI-generated source and target languages must differ.'
+                if (edition.dictionaryWarmup && edition.dictionaryTargetLangs.trim()) {
+                    const targets = edition.dictionaryTargetLangs.split(',').map(normalizeLang)
+                    if (targets.some(lang => !/^[a-z]{2,3}(?:-[a-z0-9]+)*$/.test(lang))) {
+                        return 'Use comma-separated dictionary language codes, e.g. en, ru.'
+                    }
+                    if (targets.every(lang => lang === targetLang)) {
+                        return 'Dictionary translations need at least one language different from this AI edition.'
+                    }
+                }
                 if (!selectedCatalogLangs.has(sourceLang) && !submittedUploadLangs.has(sourceLang)) {
                     return `AI-generated ${targetLang.toUpperCase()} needs an uploaded or existing ${sourceLang.toUpperCase()} source edition.`
                 }
@@ -629,7 +656,16 @@ export default function AdminIngestionPage() {
         }
         if (work.year.trim()) payload.year = Number(work.year.trim())
         if (edition.publisher.trim()) payload.publisher = edition.publisher.trim()
-        payload.translator = edition.translator.trim() || DEFAULT_GENERATED_TRANSLATOR
+        if (edition.translator.trim()) payload.translator = edition.translator.trim()
+        else if (!edition.cefrLevel) payload.translator = DEFAULT_GENERATED_TRANSLATOR
+        if (edition.cefrLevel) payload.cefrLevel = edition.cefrLevel
+        payload.dictionaryWarmup = edition.dictionaryWarmup
+        if (edition.dictionaryWarmup) {
+            const targets = edition.dictionaryTargetLangs.trim()
+                ? edition.dictionaryTargetLangs.split(',').map(normalizeLang)
+                : [edition.sourceLang, ...editions.map(candidate => normalizeLang(candidate.lang))]
+            payload.dictionaryTargetLangs = [...new Set(targets.filter(lang => lang && lang !== edition.lang))]
+        }
         const maxSourceChars = optionalNumber(edition.maxSourceChars)
         const chunkMaxChars = optionalNumber(edition.chunkMaxChars)
         const contextChars = optionalNumber(edition.contextChars)
@@ -706,6 +742,7 @@ export default function AdminIngestionPage() {
                 chunkMaxChars: optionalNumber(edition.chunkMaxChars),
                 contextChars: optionalNumber(edition.contextChars),
                 model: edition.model.trim() || undefined,
+                cefrLevel: edition.cefrLevel || undefined,
             }
             const response = await csrfFetch('/api/admin/ingest/jobs/generate-literary/estimate', {
                 method: 'POST',
@@ -778,7 +815,7 @@ export default function AdminIngestionPage() {
             return
         }
 
-        const preparedEditions: PreparedEdition[] = editions.map(edition => {
+        const preparedEditions: PreparedEdition[] = editions.filter(edition => edition.mode !== 'existing').map(edition => {
             if (edition.mode === 'upload') {
                 return {
                     ...edition,
@@ -916,7 +953,9 @@ export default function AdminIngestionPage() {
                 </div>
             </section>
 
-            <form className="space-y-5" onSubmit={submitAll} noValidate>
+            <ReprocessingPanel />
+            <form className="ingestion-form space-y-5" onSubmit={submitAll} noValidate>
+                <fieldset disabled={submitting || estimatingId !== null} className="ingestion-fields space-y-5">
                 <section className="surface-panel rounded-[28px] px-5 py-5 md:px-6">
                     <div className="flex flex-col gap-4">
                         <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
@@ -969,6 +1008,7 @@ export default function AdminIngestionPage() {
                                 <span className="text-xs uppercase tracking-[0.18em] muted-copy">Original language</span>
                                 <input
                                     list="admin-language-options"
+                                    aria-label="Original language"
                                     value={work.originalLang}
                                     onChange={event => {
                                         setWork(current => ({...current, originalLang: normalizeLang(event.target.value)}))
@@ -979,6 +1019,7 @@ export default function AdminIngestionPage() {
                                     required
                                     placeholder="de"
                                 />
+                                <span className="muted-copy">The language the author wrote in, not necessarily your reading language.</span>
                             </label>
                             <label className="flex flex-col gap-2 text-sm">
                                 <span className="text-xs uppercase tracking-[0.18em] muted-copy">Publication year</span>
@@ -1007,27 +1048,30 @@ export default function AdminIngestionPage() {
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                         <div>
                             <div className="soft-badge mb-2">Editions</div>
-                            <h3 className="theme-heading text-xl font-semibold">Files and metadata</h3>
+                            <h3 className="theme-heading text-xl font-semibold">Your reading editions</h3>
+                            <p className="muted-copy mt-2">Either side can be an upload, a saved edition, or an AI translation. Choose the language you study on the left.</p>
                         </div>
-                        <button type="button" className="btn-secondary w-fit" onClick={addEdition}>
-                            Add edition
-                        </button>
+                        <div className="flex flex-wrap gap-2">
+                            {editions.length >= 2 && <button type="button" className="btn-secondary" onClick={() => setEditions(([left, right, ...rest]) => [right, left, ...rest])}>Swap reading sides</button>}
+                            <button type="button" className="btn-secondary w-fit" onClick={addEdition}>Add another translation</button>
+                        </div>
                     </div>
 
                     {originalEditionMissing && (
                         <div className="theme-warn mt-4 rounded-[20px] border px-4 py-3 text-sm">
-                            No uploaded or selected existing edition matches the original language.
+                            The original language is metadata only. You can translate from any uploaded or saved edition, even if the original is not available.
                         </div>
                     )}
 
-                    <div className="mt-4 space-y-3">
+                    <div className="ingestion-editions mt-4">
                         {editions.map((edition, index) => (
-                            <article key={edition.id} className="vocab-list-item">
+                            <article key={edition.id} className="ingestion-edition" aria-label={`Edition ${index + 1}`}>
                                 <div className="min-w-0 flex-1 space-y-3">
+                                    <p className="eyebrow">{index === 0 ? 'Read on the left' : index === 1 ? 'Read alongside' : 'Another reading option'}</p>
                                     <div className="flex items-center justify-between gap-3">
                                         <div className="flex flex-wrap items-center gap-3">
                                             <div className="theme-heading font-medium">Edition {index + 1}</div>
-                                            <div className="flex rounded-[12px] border border-[color:var(--border)] p-1">
+                                            <div role="group" aria-label="Edition origin" className="flex flex-wrap rounded-[12px] border border-[color:var(--border)] p-1">
                                                 <button
                                                     type="button"
                                                     className={edition.mode === 'upload' ? 'btn px-3 py-1.5 text-xs' : 'btn-secondary px-3 py-1.5 text-xs'}
@@ -1041,12 +1085,12 @@ export default function AdminIngestionPage() {
                                                     onClick={() => updateEdition(edition.id, {
                                                         mode: 'generate',
                                                         file: null,
-                                                        sourceLang: edition.sourceLang || normalizeLang(work.originalLang),
-                                                        translator: edition.translator || DEFAULT_GENERATED_TRANSLATOR,
+                                                        sourceLang: edition.sourceLang || editions.find(e => e.id !== edition.id && e.mode !== 'generate')?.lang || normalizeLang(work.originalLang),
                                                     })}
                                                 >
                                                     AI
                                                 </button>
+                                                {selectedCatalogLangs.size > 0 && <button type="button" className={edition.mode === 'existing' ? 'btn' : 'btn-secondary'} onClick={() => updateEdition(edition.id, {mode: 'existing', file: null, lang: selectedCatalogLangs.has(edition.lang) ? edition.lang : [...selectedCatalogLangs][0]})}>Saved edition</button>}
                                             </div>
                                         </div>
                                         {editions.length > 1 && (
@@ -1059,7 +1103,7 @@ export default function AdminIngestionPage() {
                                             </button>
                                         )}
                                     </div>
-                                    <div className="grid gap-3 md:grid-cols-3">
+                                    <div className="grid gap-3">
                                         <label className="flex flex-col gap-2 text-sm">
                                             <span className="text-xs uppercase tracking-[0.18em] muted-copy">
                                                 {edition.mode === 'generate' ? 'Target edition language' : 'Language'}
@@ -1073,6 +1117,10 @@ export default function AdminIngestionPage() {
                                                 placeholder="en"
                                             />
                                         </label>
+                                    </div>
+                                    {edition.mode !== 'existing' && <details className="ingestion-advanced">
+                                        <summary>Edition credits</summary>
+                                        <div className="grid gap-3 mt-3">
                                         <label className="flex flex-col gap-2 text-sm">
                                             <span className="text-xs uppercase tracking-[0.18em] muted-copy">Publisher</span>
                                             <input
@@ -1089,8 +1137,11 @@ export default function AdminIngestionPage() {
                                                 className="input"
                                             />
                                         </label>
-                                    </div>
-                                    {edition.mode === 'upload' ? (
+                                        </div>
+                                    </details>}
+                                    {edition.mode === 'existing' ? (
+                                        <p className="muted-copy">Uses the saved {languageLabel(edition.lang)} edition. No upload, scanning, or embedding will run for this edition.</p>
+                                    ) : edition.mode === 'upload' ? (
                                         <div className="space-y-3">
                                             <label className="flex flex-col gap-2 text-sm">
                                                 <span className="text-xs uppercase tracking-[0.18em] muted-copy">EPUB, TXT, or PDF file</span>
@@ -1102,6 +1153,8 @@ export default function AdminIngestionPage() {
                                                     required
                                                 />
                                             </label>
+                                            <details className="ingestion-advanced"><summary>Extraction and dictionary settings</summary>
+                                            <div className="space-y-3 mt-3">
                                             {edition.file?.name.toLowerCase().endsWith('.pdf') && (
                                                 <div className="rounded-2xl border border-[var(--border)] p-4 space-y-3">
                                                     <label className="flex items-start gap-3 text-sm">
@@ -1164,20 +1217,35 @@ export default function AdminIngestionPage() {
                                                     <span className="muted-copy">After ingestion, import words used in this edition for the other selected languages.</span>
                                                 </span>
                                             </label>
+                                            </div></details>
                                         </div>
                                     ) : (
                                         <div className="space-y-3">
-                                            <div className="grid gap-3 md:grid-cols-2">
+                                            <div className="grid gap-3">
                                                 <label className="flex flex-col gap-2 text-sm">
-                                                    <span className="text-xs uppercase tracking-[0.18em] muted-copy">Source language</span>
-                                                    <input
-                                                        list="admin-language-options"
-                                                        value={edition.sourceLang}
+                                                    <span className="text-xs uppercase tracking-[0.18em] muted-copy">Translate from</span>
+                                                    <select
+                                                        value={edition.sourceLang || normalizeLang(work.originalLang)}
                                                         onChange={event => updateEdition(edition.id, {sourceLang: normalizeLang(event.target.value)})}
                                                         className="input"
-                                                        placeholder={normalizeLang(work.originalLang) || 'de'}
-                                                    />
+                                                    >
+                                                        <option value="">Choose an uploaded or saved edition</option>
+                                                        {[...new Set([...selectedCatalogLangs, ...editions.filter(e => e.mode !== 'generate').map(e => normalizeLang(e.lang)), normalizeLang(work.originalLang)])].filter(lang => lang && lang !== normalizeLang(edition.lang)).map(lang => <option key={lang} value={lang}>{languageLabel(lang)} ({lang.toUpperCase()})</option>)}
+                                                    </select>
                                                 </label>
+                                                <label className="flex flex-col gap-2 text-sm">
+                                                    <span className="text-xs uppercase tracking-[0.18em] muted-copy">Reading level</span>
+                                                    <select aria-label="Reading level" className="input" value={edition.cefrLevel} onChange={event => updateEdition(edition.id, {cefrLevel: event.target.value, translator: edition.translator.startsWith('AI adaptation · ') ? '' : edition.translator})}>
+                                                        <option value="">Faithful literary translation</option>
+                                                        {['A1', 'A2', 'A2/B1', 'B1', 'B2', 'C1', 'C2'].map(level => <option key={level} value={level}>{level} · adapted language</option>)}
+                                                    </select>
+                                                    <span className="muted-copy">{edition.cefrLevel ? 'An approximate CEFR target, not a certified level. Simplifies language while keeping story details; labelled as an AI adaptation.' : 'Preserves the original complexity and literary style.'}</span>
+                                                    {selectedCatalogLangs.has(normalizeLang(edition.lang)) && <span className="muted-copy">This language already has an edition. A different level gets a separate default credit; the reader opens the newest aligned pair for each language.</span>}
+                                                </label>
+                                            </div>
+                                            <details className="ingestion-advanced">
+                                                <summary>Advanced translation settings</summary>
+                                                <div className="mt-3 space-y-3">
                                                 <label className="flex flex-col gap-2 text-sm">
                                                     <span className="text-xs uppercase tracking-[0.18em] muted-copy">Model</span>
                                                     <select
@@ -1199,7 +1267,24 @@ export default function AdminIngestionPage() {
                                                         <span className="text-xs theme-danger">{modelCatalog.warning}</span>
                                                     )}
                                                 </label>
-                                            </div>
+                                                <div className="grid gap-3">
+                                                    <label>Maximum source characters<input type="number" min="1" value={edition.maxSourceChars} onChange={event => updateEdition(edition.id, {maxSourceChars: event.target.value})} className="input" /></label>
+                                                    <label>Characters per AI request<input type="number" min="1" value={edition.chunkMaxChars} onChange={event => updateEdition(edition.id, {chunkMaxChars: event.target.value})} className="input" /></label>
+                                                    <label>Previous-text context<input type="number" min="0" value={edition.contextChars} onChange={event => updateEdition(edition.id, {contextChars: event.target.value})} className="input" /></label>
+                                                </div>
+                                                <label className="flex items-center gap-2"><input type="checkbox" checked={edition.replaceExisting} onChange={event => updateEdition(edition.id, {replaceExisting: event.target.checked})} />Replace existing generated edition with the same credit and level</label>
+                                                <label className="flex items-center gap-2">
+                                                    <input type="checkbox" checked={edition.dictionaryWarmup} onChange={event => updateEdition(edition.id, {dictionaryWarmup: event.target.checked})} />
+                                                    Import dictionary entries for this AI edition
+                                                </label>
+                                                <p className="text-sm muted-copy">Scans the generated {normalizeLang(edition.lang).toUpperCase() || 'edition'} text after translation, including referenced base forms. Requires that language’s dictionary on the server; no extra AI requests.</p>
+                                                {edition.dictionaryWarmup && <label className="flex flex-col gap-2 text-sm">
+                                                    Dictionary translations into
+                                                    <input className="input" value={edition.dictionaryTargetLangs} placeholder="Automatic: other edition languages" onChange={event => updateEdition(edition.id, {dictionaryTargetLangs: event.target.value})} />
+                                                    <span className="muted-copy">Optional language codes separated by commas, e.g. en, ru. Leave blank for the translation source and other editions.</span>
+                                                </label>}
+                                                </div>
+                                            </details>
                                             <div className="flex flex-wrap items-center gap-3">
                                                 <button
                                                     type="button"
@@ -1209,7 +1294,7 @@ export default function AdminIngestionPage() {
                                                 >
                                                     {estimatingId === edition.id ? 'Preparing estimate…' : 'Estimate size and time'}
                                                 </button>
-                                                <span className="text-xs muted-copy">A new source file is ingested first; no AI call is made.</span>
+                                                <span className="text-xs muted-copy">No translation is generated. New source files are ingested first; enabled PDF cleanup may use AI.</span>
                                             </div>
                                             {estimates[edition.id] && (
                                                 <div className={`rounded-[20px] border px-4 py-3 text-sm ${estimates[edition.id].withinSourceLimit ? 'surface-panel-strong' : 'theme-danger'}`}>
@@ -1220,36 +1305,12 @@ export default function AdminIngestionPage() {
                                                     <div className="mt-2 text-xs muted-copy">{estimates[edition.id].warning}</div>
                                                 </div>
                                             )}
-                                            <details className="rounded-[18px] border border-[color:var(--border)] px-3 py-2">
-                                                <summary className="cursor-pointer text-sm font-medium muted-copy">Advanced generation limits</summary>
-                                                <div className="mt-3 grid gap-3 md:grid-cols-3">
-                                                    <label className="flex flex-col gap-2 text-sm">
-                                                        <span className="text-xs uppercase tracking-[0.18em] muted-copy">Maximum source characters</span>
-                                                        <input type="number" min="1" value={edition.maxSourceChars} onChange={event => updateEdition(edition.id, {maxSourceChars: event.target.value})} className="input" inputMode="numeric" />
-                                                    </label>
-                                                    <label className="flex flex-col gap-2 text-sm">
-                                                        <span className="text-xs uppercase tracking-[0.18em] muted-copy">Characters per AI request</span>
-                                                        <input type="number" min="1" value={edition.chunkMaxChars} onChange={event => updateEdition(edition.id, {chunkMaxChars: event.target.value})} className="input" inputMode="numeric" />
-                                                    </label>
-                                                    <label className="flex flex-col gap-2 text-sm">
-                                                        <span className="text-xs uppercase tracking-[0.18em] muted-copy">Previous-text context</span>
-                                                        <input type="number" min="0" value={edition.contextChars} onChange={event => updateEdition(edition.id, {contextChars: event.target.value})} className="input" inputMode="numeric" />
-                                                    </label>
-                                                </div>
-                                            </details>
-                                            <label className="flex w-fit items-center gap-2 text-sm muted-copy">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={edition.replaceExisting}
-                                                    onChange={event => updateEdition(edition.id, {replaceExisting: event.target.checked})}
-                                                />
-                                                Replace existing generated edition
-                                            </label>
                                         </div>
                                     )}
                                 </div>
                             </article>
                         ))}
+                        {editions.length === 1 && <button type="button" className="ingestion-add" onClick={addEdition}><span>+ Read alongside</span><span className="muted-copy">Add an uploaded edition or an AI translation, with an optional reading level.</span></button>}
                     </div>
 
                     {formError && (
@@ -1289,7 +1350,12 @@ export default function AdminIngestionPage() {
                         </button>
                     </div>
                 </section>
+                </fieldset>
             </form>
+
+            {editions.length >= 2 && editions[0].lang !== editions[1].lang && editions.slice(0, 2).every(edition => selectedCatalogLangs.has(normalizeLang(edition.lang)) || history.some(job => job.workTitle === work.title.trim() && job.status === 'SUCCEEDED' && job.lang === normalizeLang(edition.lang))) && (
+                <a className="btn-secondary inline-flex" href={buildReaderPath({bookId: String(selectedCatalogWork?.workId ?? history.find(job => job.workTitle === work.title.trim() && job.workId)?.workId ?? work.title), src: normalizeLang(editions[0].lang), tgt: normalizeLang(editions[1].lang)})}>Open this reading pair →</a>
+            )}
 
             <datalist id="admin-language-options">
                 {languageOptions.map(lang => (
@@ -1331,6 +1397,8 @@ export default function AdminIngestionPage() {
                                     <span className="soft-badge">{job.lang.toUpperCase()}</span>
                                     <span className="soft-badge">{jobMode(job) === 'generate' ? 'AI' : 'Upload'}</span>
                                     <span className="soft-badge">Job {job.id}</span>
+                                    {job.cefrLevel && <span className="soft-badge">{job.cefrLevel} adaptation</span>}
+                                    {job.dictionaryWarmup && <span className="soft-badge">Dictionary · {job.lang.toUpperCase()}</span>}
                                     <span className="theme-heading font-medium">{job.workTitle}</span>
                                 </div>
                                 <div className="mt-2 text-sm muted-copy">
@@ -1341,7 +1409,7 @@ export default function AdminIngestionPage() {
                                     {job.author && <span>{job.author}</span>}
                                     {job.publisher && <span>{job.publisher}</span>}
                                     {job.translator && <span>{job.translator}</span>}
-                                    {job.originalLang && <span>original {job.originalLang.toUpperCase()}</span>}
+                                    {job.originalLang && !isGeneratedJob(job) && <span>original {job.originalLang.toUpperCase()}</span>}
                                     {job.year != null && <span>{job.year}</span>}
                                     {isGeneratedJob(job) && job.maxSourceChars != null && (
                                         <span>

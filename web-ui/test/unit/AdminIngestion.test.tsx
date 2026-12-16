@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import AdminIngestionPage from '../../src/pages/AdminIngestion'
 
@@ -179,6 +179,44 @@ function submitForm() {
 }
 
 describe('AdminIngestionPage', () => {
+  it('uses a saved original and generates an A2/B1 Greek left edition without uploading again', async () => {
+    const fetchMock = installFetchMock()
+    render(<AdminIngestionPage />)
+    await screen.findByText('Existing Book')
+    fireEvent.change(screen.getByLabelText(/^Existing work$/i), {target: {value: '4'}})
+    fireEvent.click(screen.getByRole('button', {name: 'Saved edition'}))
+    fireEvent.click(screen.getByRole('button', {name: 'Add another translation'}))
+    fireEvent.change(screen.getByLabelText('Target edition language'), {target: {value: 'el'}})
+    fireEvent.change(screen.getByLabelText('Reading level'), {target: {value: 'A2/B1'}})
+    expect((screen.getByLabelText('Import dictionary entries for this AI edition') as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(screen.getByLabelText('Import dictionary entries for this AI edition'))
+    fireEvent.click(screen.getByRole('button', {name: 'Swap reading sides'}))
+    expect((within(screen.getByRole('article', {name: 'Edition 1'})).getByLabelText('Target edition language') as HTMLInputElement).value).toBe('el')
+    fireEvent.click(screen.getByRole('button', {name: 'Estimate size and time'}))
+    await screen.findByText(/13,332 words, about/)
+    submitForm()
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input) === '/api/admin/ingest/jobs/generate-literary')).toBe(true))
+    for (const endpoint of ['generate-literary', 'generate-literary/estimate']) {
+      const call = fetchMock.mock.calls.find(([input]) => String(input) === `/api/admin/ingest/jobs/${endpoint}`)
+      expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({sourceLang: 'en', targetLang: 'el', cefrLevel: 'A2/B1'})
+    }
+    const generated = fetchMock.mock.calls.find(([input]) => String(input) === '/api/admin/ingest/jobs/generate-literary')
+    expect(JSON.parse(String(generated?.[1]?.body))).toMatchObject({dictionaryWarmup: true, dictionaryTargetLangs: ['en']})
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/api/admin/ingest/jobs/upload')).toHaveLength(0)
+    expect((screen.getByLabelText('Original language') as HTMLInputElement).value).toBe('en')
+  })
+
+  it('restores CEFR level and translation source from history independently of the original language', async () => {
+    installFetchMock([{...defaultHistory[0], workTitle: 'Existing Book', workId: 4, lang: 'el', originalLang: 'de', fileSpec: 'ai-literary://de/el/Existing Book', cefrLevel: 'B1', translator: 'AI adaptation · B1', dictionaryWarmup: true, dictionaryTargetLangs: ['en', 'ru']}])
+    render(<AdminIngestionPage />)
+    fireEvent.click(await screen.findByRole('button', {name: 'Use metadata'}))
+    expect((screen.getByLabelText('Reading level') as HTMLSelectElement).value).toBe('B1')
+    expect((screen.getByLabelText('Import dictionary entries for this AI edition') as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByLabelText(/^Dictionary translations into/) as HTMLInputElement).value).toBe('en, ru')
+    expect((screen.getByLabelText('Translate from') as HTMLSelectElement).value).toBe('de')
+    expect((screen.getByLabelText('Original language') as HTMLInputElement).value).toBe('en')
+  })
+
   it('shows application validation instead of silently relying on native required fields', async () => {
     installFetchMock()
     render(<AdminIngestionPage />)
@@ -308,6 +346,7 @@ describe('AdminIngestionPage', () => {
     expect((init.headers as Headers).get('Content-Type')).toBe('application/json')
     expect((init.headers as Headers).get('X-CSRF-TOKEN')).toBe('test-csrf-token')
     expect(JSON.parse(String(init.body))).toEqual({
+      dictionaryWarmup: false,
       workTitle: 'Existing Book',
       sourceLang: 'en',
       targetLang: 'fr',
@@ -337,8 +376,8 @@ describe('AdminIngestionPage', () => {
       target: { files: [new File(['I\nPrimera estrofa.'], 'poem.txt', { type: 'text/plain' })] },
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /^Add edition$/i }))
-    fireEvent.click(screen.getByRole('button', { name: /^Add edition$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Add another translation$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Add another translation$/i }))
     const aiButtons = screen.getAllByRole('button', { name: /^AI$/i })
     fireEvent.click(aiButtons[1])
     fireEvent.click(aiButtons[2])
@@ -373,7 +412,7 @@ describe('AdminIngestionPage', () => {
       target: { files: [new File(['ΜΗΔΕΙΑ\nπρώτη γραμμή'], 'medea.txt', { type: 'text/plain' })] },
     })
     fireEvent.click(screen.getByLabelText(/^Play or verse dialogue/i))
-    fireEvent.click(screen.getByRole('button', { name: /^Add edition$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Add another translation$/i }))
     const aiButtons = screen.getAllByRole('button', { name: /^AI$/i })
     fireEvent.click(aiButtons[1])
     fireEvent.change(screen.getByLabelText(/^Target edition language$/i), { target: { value: 'ru' } })

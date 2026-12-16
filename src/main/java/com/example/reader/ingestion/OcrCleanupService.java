@@ -80,6 +80,13 @@ public class OcrCleanupService {
         return candidate;
     }
 
+    String cleanPage(String raw, byte[] image, String language, String model, int pageIndex) {
+        String normalized = deterministic(raw);
+        if (normalized.isBlank()) return normalized;
+        String candidate = AdminTranslationContext.call(() -> provider.cleanOcr(normalized, image, language, model));
+        return acceptedOrRaw(normalized, candidate, pageIndex);
+    }
+
     String deterministic(String input) {
         if (input == null) return "";
         return Normalizer.normalize(input, Normalizer.Form.NFC)
@@ -119,7 +126,7 @@ public class OcrCleanupService {
         return result;
     }
 
-    private void preserveRaw(List<String> pages, Resource source) {
+    void preserveRaw(List<String> pages, Resource source) {
         try {
             Path original = source.getFile().toPath();
             Path sidecar = original.resolveSibling(original.getFileName() + ".ocr-raw.txt");

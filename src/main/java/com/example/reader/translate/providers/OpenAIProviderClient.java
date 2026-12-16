@@ -33,6 +33,8 @@ public class OpenAIProviderClient implements ProviderClient {
     private final int timeoutSeconds;
     private final int maxCompletionTokens;
     private final int literaryMaxCompletionTokens;
+    private final int literaryRetryMaxCompletionTokens;
+    private final int literaryTimeoutSeconds;
     private final String reasoningEffort;
     private final String literalSystem;
     private final String wordSystem;
@@ -64,6 +66,11 @@ public class OpenAIProviderClient implements ProviderClient {
                 ? this.literaryModel : props.getOcrCleanupModel();
         this.maxCompletionTokens = props.getMaxCompletionTokens();
         this.literaryMaxCompletionTokens = props.getLiteraryMaxCompletionTokens();
+        this.literaryRetryMaxCompletionTokens = props.getLiteraryRetryMaxCompletionTokens();
+        this.literaryTimeoutSeconds = props.getLiteraryTimeoutSeconds();
+        if (literaryMaxCompletionTokens < 1 || literaryRetryMaxCompletionTokens < 1 || literaryTimeoutSeconds < 1) {
+            throw new IllegalArgumentException("OpenAI literary token budgets and timeout must be positive");
+        }
         this.reasoningEffort = normalizeReasoningEffort(props.getReasoningEffort());
         this.webClient = builder
                 .baseUrl("https://api.openai.com")
@@ -72,6 +79,8 @@ public class OpenAIProviderClient implements ProviderClient {
         this.registry = registry;
         log.info("OpenAI provider enabled with model {}, maxCompletionTokens {}, and reasoningEffort {}",
                 this.model, this.maxCompletionTokens, this.reasoningEffort);
+        log.info("OpenAI literary model {}, output budget {}, retry budget {}, timeout {}s",
+                literaryModel, literaryMaxCompletionTokens, literaryRetryMaxCompletionTokens, literaryTimeoutSeconds);
         this.literalSystem = prompts.getLiteralSystem();
         this.wordSystem = prompts.getWordSystem();
         this.literarySystem = prompts.getLiterarySystem();
@@ -196,7 +205,7 @@ public class OpenAIProviderClient implements ProviderClient {
                 "literary",
                 source,
                 target,
-                () -> callResponses(effectiveModel, literarySystem, userPrompt, literaryMaxCompletionTokens)
+                () -> callLiteraryResponses(effectiveModel, literarySystem, userPrompt)
         );
     }
 
@@ -296,8 +305,25 @@ public class OpenAIProviderClient implements ProviderClient {
         }
     }
 
-    private String callResponses(String model, String systemPrompt, String userPrompt, int maxTokens) {
-        return callResponses(model, systemPrompt, (Object) userPrompt, maxTokens, false);
+    private String callLiteraryResponses(String model, String systemPrompt, String userPrompt) {
+        int budget = literaryMaxCompletionTokens;
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                return callResponses(model, systemPrompt, userPrompt, budget, false, literaryTimeoutSeconds);
+            } catch (IncompleteResponseException e) {
+                if (!"max_output_tokens".equals(e.reason)) throw e;
+                if (attempt == 2 || budget >= literaryRetryMaxCompletionTokens) {
+                    throw new IllegalStateException("OpenAI literary response was still incomplete (reason=max_output_tokens, model="
+                            + model + ", max_output_tokens=" + budget + ", attempts=" + attempt
+                            + "). Reduce characters per AI request or raise OPENAI_LITERARY_MAX_COMPLETION_TOKENS"
+                            + " / OPENAI_LITERARY_RETRY_MAX_COMPLETION_TOKENS within the model's output limit.", e);
+                }
+                log.warn("OpenAI literary response truncated for model {} at {} output tokens; retrying the passage once at {}",
+                        model, budget, literaryRetryMaxCompletionTokens);
+                budget = literaryRetryMaxCompletionTokens;
+            }
+        }
+        throw new IllegalStateException("Literary generation exhausted its attempts");
     }
 
     private String callResponses(
@@ -307,6 +333,11 @@ public class OpenAIProviderClient implements ProviderClient {
             int maxTokens,
             boolean minimizeReasoning
     ) {
+        return callResponses(model, systemPrompt, responseInput, maxTokens, minimizeReasoning, timeoutSeconds);
+    }
+
+    private String callResponses(String model, String systemPrompt, Object responseInput,
+                                 int maxTokens, boolean minimizeReasoning, int requestTimeoutSeconds) {
         long started = System.currentTimeMillis();
         Map<String, Object> body = responsesRequestBody(
                 model, systemPrompt, responseInput, maxTokens, minimizeReasoning);
@@ -319,13 +350,13 @@ public class OpenAIProviderClient implements ProviderClient {
                     .bodyValue(body)
                     .retrieve()
                     .bodyToMono(OpenAIResponsesResponse.class)
-                    .timeout(java.time.Duration.ofSeconds(timeoutSeconds))
+                    .timeout(java.time.Duration.ofSeconds(requestTimeoutSeconds))
                     .block();
 
             String content = extractResponsesText(response);
             long durationMs = System.currentTimeMillis() - started;
-            log.info("OpenAI Responses call succeeded in {} ms ({} chars)",
-                    durationMs, content == null ? 0 : content.length());
+            log.info("OpenAI Responses call succeeded in {} ms ({} chars, model {}, output budget {})",
+                    durationMs, content == null ? 0 : content.length(), model, maxTokens);
             return content;
         } catch (Exception e) {
             long durationMs = System.currentTimeMillis() - started;
@@ -441,7 +472,7 @@ public class OpenAIProviderClient implements ProviderClient {
         if ("incomplete".equals(response.status)) {
             String reason = response.incomplete_details == null || response.incomplete_details.reason == null
                     ? "unknown" : response.incomplete_details.reason;
-            throw new IllegalStateException("OpenAI Responses response was incomplete (reason=" + reason + ")");
+            throw new IncompleteResponseException(reason);
         }
         if (response.output_text != null && !response.output_text.isBlank()) {
             return response.output_text;
@@ -501,6 +532,15 @@ public class OpenAIProviderClient implements ProviderClient {
 
     public static class OpenAIResponsesError {
         public String message;
+    }
+
+    private static class IncompleteResponseException extends IllegalStateException {
+        private final String reason;
+
+        private IncompleteResponseException(String reason) {
+            super("OpenAI Responses response was incomplete (reason=" + reason + ")");
+            this.reason = reason;
+        }
     }
 
     public static class OpenAIResponsesIncompleteDetails {

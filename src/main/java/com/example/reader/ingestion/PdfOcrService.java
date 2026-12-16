@@ -41,19 +41,29 @@ public class PdfOcrService {
     }
 
     public List<OcrPage> extractPageData(PDDocument document, String language) throws Exception {
-        if (!enabled) {
-            throw new IllegalArgumentException("PDF contains only scanned images and PDF OCR is disabled");
-        }
-        PDFRenderer renderer = new PDFRenderer(document);
         List<OcrPage> pages = new ArrayList<>(document.getNumberOfPages());
-        String ocrLanguage = tesseractLanguage(language);
-
         for (int page = 0; page < document.getNumberOfPages(); page++) {
+            pages.add(extractPageData(document, language, page));
+        }
+        return pages;
+    }
+
+    public byte[] renderPage(PDDocument document, int page) throws Exception {
+        var output = new java.io.ByteArrayOutputStream();
+        ImageIO.write(new PDFRenderer(document).renderImageWithDPI(page, dpi, ImageType.GRAY), "png", output);
+        return output.toByteArray();
+    }
+
+    public OcrPage extractPageData(PDDocument document, String language, int page) throws Exception {
+        if (!enabled) {
+            throw new IllegalArgumentException("PDF page " + (page + 1) + " requires OCR, but PDF OCR is disabled");
+        }
+        String ocrLanguage = tesseractLanguage(language);
             Path image = Files.createTempFile("mlr-pdf-ocr-", ".png");
             Path errors = Files.createTempFile("mlr-pdf-ocr-", ".log");
             try {
-                ImageIO.write(renderer.renderImageWithDPI(page, dpi, ImageType.GRAY), "png", image.toFile());
-                byte[] pageImagePng = Files.readAllBytes(image);
+                byte[] pageImagePng = renderPage(document, page);
+                Files.write(image, pageImagePng);
                 Process process;
                 try {
                     process = new ProcessBuilder(
@@ -82,13 +92,11 @@ public class PdfOcrService {
                     throw new IllegalStateException("PDF OCR failed on page " + (page + 1)
                             + (detail.isBlank() ? "" : ": " + detail));
                 }
-                pages.add(new OcrPage(text, pageImagePng));
+                return new OcrPage(text, pageImagePng);
             } finally {
                 Files.deleteIfExists(image);
                 Files.deleteIfExists(errors);
             }
-        }
-        return pages;
     }
 
     public record OcrPage(String text, byte[] imagePng) {}

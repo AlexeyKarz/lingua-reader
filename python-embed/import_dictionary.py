@@ -226,7 +226,37 @@ def entry_key(source_lang: str, target_lang: str, entry: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def extract_pronunciations(obj: dict) -> list[dict]:
+    result: list[dict] = []
+    sounds = obj.get("sounds")
+    if not isinstance(sounds, list):
+        return result
+    for sound in sounds:
+        if not isinstance(sound, dict) or not isinstance(sound.get("ipa"), str):
+            continue
+        ipa = sound["ipa"].strip()
+        if not ipa:
+            continue
+        tags: list[str] = []
+        for field in ("tags", "raw_tags"):
+            values = sound.get(field)
+            if isinstance(values, list):
+                for value in values:
+                    if isinstance(value, str) and value.strip() and value.strip() not in tags:
+                        tags.append(value.strip())
+        note = sound.get("note")
+        if isinstance(note, str) and note.strip() and note.strip() not in tags:
+            tags.append(note.strip())
+        form = sound.get("form")
+        value = {"ipa": ipa, "tags": tags, "form": form.strip() if isinstance(form, str) else ""}
+        if value not in result:
+            result.append(value)
+    return result
+
+
 def extract_entry(obj: dict, source_lang: str, target_lang: str, max_items: int) -> Optional[dict]:
+    if not isinstance(obj, dict):
+        return None
     word = str(obj.get("word") or "").strip()
     normalized = normalize_word(word)
     if not word or not normalized:
@@ -313,7 +343,8 @@ def extract_entry(obj: dict, source_lang: str, target_lang: str, max_items: int)
         if translated and translated not in translations:
             translations.append(translated)
 
-    if not definitions and not translations and not examples:
+    pronunciations = extract_pronunciations(obj)
+    if not definitions and not translations and not examples and not pronunciations:
         return None
 
     return {
@@ -328,6 +359,7 @@ def extract_entry(obj: dict, source_lang: str, target_lang: str, max_items: int)
         "definitions": definitions[:max_items],
         "examples": examples[:max_items],
         "translations": translations[:max_items],
+        "pronunciations": pronunciations,
     }
 
 
@@ -338,9 +370,9 @@ def upsert_entry(conn: psycopg.Connection, source_lang: str, target_lang: str, e
             insert into dictionary_entry (
               entry_key, source_lang, target_lang, surface, normalized, lemma, part_of_speech, gender,
               base_surface, base_normalized, form_tags_json,
-              definitions_json, examples_json, translations_json, source_name, source_url
+              definitions_json, examples_json, translations_json, source_name, source_url, pronunciations_json
             )
-            values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s)
+            values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s::jsonb)
             on conflict (entry_key) do update set
               surface = excluded.surface,
               lemma = excluded.lemma,
@@ -352,6 +384,8 @@ def upsert_entry(conn: psycopg.Connection, source_lang: str, target_lang: str, e
               definitions_json = excluded.definitions_json,
               examples_json = excluded.examples_json,
               translations_json = excluded.translations_json,
+              pronunciations_json = (select coalesce(jsonb_agg(distinct value), '[]'::jsonb)
+                from jsonb_array_elements(dictionary_entry.pronunciations_json || excluded.pronunciations_json)),
               source_name = excluded.source_name,
               source_url = excluded.source_url,
               last_accessed_at = now()
@@ -373,8 +407,31 @@ def upsert_entry(conn: psycopg.Connection, source_lang: str, target_lang: str, e
                 json.dumps(entry["translations"], ensure_ascii=False),
                 SOURCE_NAME,
                 SOURCE_URL,
+                json.dumps(entry.get("pronunciations", []), ensure_ascii=False),
             ),
         )
+
+
+def enrich_pronunciations(conn: psycopg.Connection, source_lang: str, target_lang: str, entry: dict) -> int:
+    """Update existing matching senses only; leave meanings, IDs and book data untouched."""
+    if not entry["pronunciations"]:
+        return 0
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            update dictionary_entry set pronunciations_json = (
+                select coalesce(jsonb_agg(distinct value), '[]'::jsonb)
+                from jsonb_array_elements(pronunciations_json || %s::jsonb)
+            )
+            where source_lang = %s and target_lang = %s and normalized = %s
+              and coalesce(part_of_speech, '') = %s and coalesce(base_normalized, '') = %s
+              and definitions_json = %s::jsonb and translations_json = %s::jsonb
+            """,
+            (json.dumps(entry["pronunciations"], ensure_ascii=False), source_lang, target_lang,
+             entry["normalized"], entry["part_of_speech"], entry["base_normalized"],
+             json.dumps(entry["definitions"], ensure_ascii=False), json.dumps(entry["translations"], ensure_ascii=False)),
+        )
+        return cur.rowcount
 
 
 def import_matching_entries(
@@ -387,10 +444,12 @@ def import_matching_entries(
     limit: int,
     collect_bases: bool,
     skip_existing_terms: Optional[set[str]] = None,
+    pronunciations_only: bool = False,
 ) -> tuple[int, int, set[str]]:
     imported = 0
     scanned = 0
     base_terms: set[str] = set()
+    next_commit = 500
     opener = gzip.open if jsonl_path.suffix == ".gz" else open
 
     with opener(jsonl_path, "rt", encoding="utf-8") as fh:
@@ -411,13 +470,17 @@ def import_matching_entries(
             if skip_existing_terms is not None and entry["normalized"] in skip_existing_terms:
                 continue
 
-            upsert_entry(conn, source_lang, target_lang, entry)
-            imported += 1
+            if pronunciations_only:
+                imported += enrich_pronunciations(conn, source_lang, target_lang, entry)
+            else:
+                upsert_entry(conn, source_lang, target_lang, entry)
+                imported += 1
             if collect_bases and entry["base_normalized"]:
                 base_terms.add(entry["base_normalized"])
-            if imported % 500 == 0:
+            if imported >= next_commit:
                 conn.commit()
-                print(f"Imported {imported} entries after scanning {scanned} lines")
+                next_commit = imported + 500
+                print(f"Processed {imported} entries after scanning {scanned} lines")
             if limit and imported >= limit:
                 break
 
@@ -448,9 +511,13 @@ def main() -> int:
         help="Skip normalized terms that already have dictionary entries for this source/target pair.",
     )
     parser.add_argument("--all-entries", action="store_true", help="Import all matching entries instead of only words found in books")
+    parser.add_argument("--pronunciations-only", action="store_true",
+                        help="Enrich existing matching dictionary senses with IPA only; do not insert entries or change meanings.")
     parser.add_argument("--max-items", type=int, default=4, help="Maximum definitions/examples/translations per word")
     parser.add_argument("--limit", type=int, default=0, help="Stop after importing this many entries; 0 means no limit")
     args = parser.parse_args()
+    if args.pronunciations_only and args.missing_only:
+        parser.error("--pronunciations-only cannot be combined with --missing-only (it updates existing entries)")
 
     args.source = args.source.strip().lower()
     args.target = args.target.strip().lower()
@@ -516,6 +583,7 @@ def main() -> int:
             args.limit,
             collect_bases=not args.all_entries,
             skip_existing_terms=skip_existing_terms,
+            pronunciations_only=args.pronunciations_only,
         )
 
         base_imported = 0
@@ -536,10 +604,12 @@ def main() -> int:
                     0,
                     collect_bases=False,
                     skip_existing_terms=None,
+                    pronunciations_only=args.pronunciations_only,
                 )
 
+        action = "Enriched pronunciations for" if args.pronunciations_only else "Imported"
         print(
-            f"Done. Imported {imported} book-term entries and {base_imported} referenced base entries "
+            f"Done. {action} {imported} book-term entries and {base_imported} referenced base entries "
             f"after scanning {scanned} lines from {jsonl_path}"
         )
 

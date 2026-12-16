@@ -6,7 +6,7 @@ import java.nio.file.Path;
 
 @ConfigurationProperties(prefix = "mlr.ingestion.upload")
 public class IngestionUploadProperties {
-    private Path dir = Path.of(System.getProperty("java.io.tmpdir"), "multilang-reader", "ingestion-uploads");
+    private Path dir = Path.of("data", "ingestion-uploads");
 
     public Path getDir() {
         return dir;

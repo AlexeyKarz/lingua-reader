@@ -17,6 +17,7 @@ public class OllamaProviderClient implements ProviderClient {
     private final String literaryModel;
     private final String explainModel;
     private final String explainSystem;
+    private final String literarySystem;
     private final String providerName = "ollama";
 
     public OllamaProviderClient(OllamaTranslateProperties props, PromptProperties prompts, WebClient.Builder builder, MeterRegistry registry) {
@@ -30,6 +31,7 @@ public class OllamaProviderClient implements ProviderClient {
                 : props.getExplainModel();
         this.registry = registry;
         this.explainSystem = prompts.getExplainSystem();
+        this.literarySystem = prompts.getLiterarySystem();
     }
 
     @Override
@@ -85,7 +87,7 @@ public class OllamaProviderClient implements ProviderClient {
     @Override
     public String literary(String text, String source, String target, String bookContext, String modelOverride) {
         String effectiveModel = effectiveLiteraryModel(modelOverride);
-        String prompt = """
+        String prompt = literarySystem + "\n\n" + """
                 Translate naturally from %s to %s for a reader of literature.
                 Preserve authorial tone, imagery, narrative voice, and meaning.
                 Adapt idioms, wordplay, sayings, and grammar when a literal version would sound wrong.

@@ -52,11 +52,17 @@ export default function ReaderView() {
                             {books.filter(entry => entry.langs.length > 1).map(entry => <option key={entry.workId} value={entry.workId}>{entry.title}</option>)}
                         </select>
                     </label>
+                    <label>Read on the left
+                        <select aria-label="Reading language" value={src} onChange={e => navigate(buildReaderPath({bookId: String(book.workId), src: e.target.value, tgt: e.target.value === tgt ? src : tgt}))}>
+                            {book.langs.map(lang => <option key={lang} value={lang}>{languageLabel(lang)}{book.editionMeta?.[lang]?.cefrLevel ? ` · ${book.editionMeta[lang].cefrLevel}` : ''}</option>)}
+                        </select>
+                    </label>
                     <label>Alongside
                         <select aria-label="Reading translation" value={tgt} onChange={e => navigate(buildReaderPath({ bookId: String(book.workId), src, tgt: e.target.value }))}>
                             {book.langs.filter(lang => lang !== src).map(lang => <option key={lang} value={lang}>{languageLabel(lang)}</option>)}
                         </select>
                     </label>
+                    <button className="reading-appearance" type="button" onClick={() => navigate(buildReaderPath({bookId: String(book.workId), src: tgt, tgt: src}))}>Swap sides</button>
                     <button className="reading-appearance" type="button" aria-expanded={settings} aria-controls="reading-type-settings" onClick={() => setSettings(value => !value)}>Aa · Reading type</button>
                 </section>
             )}
