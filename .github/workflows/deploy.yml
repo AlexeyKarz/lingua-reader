@@ -57,6 +57,16 @@ jobs:
             scripts/ingest-manifest-prod.sh \
             scripts/import-dictionary-prod.sh
 
+      - name: Prepare public test container images
+        run: |
+          # Only public images are used by tests. Avoid inherited/stale runner registry credentials.
+          registry_config=$(mktemp -d "$RUNNER_TEMP/mlr-docker.XXXXXX")
+          printf '%s\n' '{"auths":{}}' > "$registry_config/config.json"
+          echo "DOCKER_CONFIG=$registry_config" >> "$GITHUB_ENV"
+          echo 'DOCKER_AUTH_CONFIG={"auths":{}}' >> "$GITHUB_ENV"
+          DOCKER_CONFIG="$registry_config" docker pull testcontainers/ryuk:0.12.0
+          DOCKER_CONFIG="$registry_config" docker pull pgvector/pgvector:pg17
+
       - name: Run backend tests
         env:
           TRANSLATE_PROVIDER: stub
