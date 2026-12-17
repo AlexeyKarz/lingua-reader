@@ -458,6 +458,29 @@ test('catalog to reader lookup save to vocabulary', async ({ page }) => {
 test.describe('touch reader', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
+  test('edition controls stay separate and fit narrow screens', async ({ page }) => {
+    await page.goto('/reader?bookId=101&src=en&tgt=de')
+    const swap = page.getByRole('button', { name: 'Swap sides', exact: true })
+    const type = page.getByRole('button', { name: 'Aa · Reading type', exact: true })
+    for (const width of [320, 390, 520, 768]) {
+      await page.setViewportSize({ width, height: 844 })
+      await expect(swap).toBeVisible()
+      await expect(type).toBeVisible()
+      const a = (await swap.boundingBox())!
+      const b = (await type.boundingBox())!
+      expect(a.x + a.width <= b.x || b.x + b.width <= a.x ||
+        a.y + a.height <= b.y || b.y + b.height <= a.y).toBe(true)
+      for (const label of ['Reading work', 'Reading language', 'Reading translation']) {
+        const bounds = (await page.getByRole('combobox', { name: label, exact: true }).boundingBox())!
+        expect(bounds.x).toBeGreaterThanOrEqual(0)
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
+      }
+      await type.tap()
+      await expect(page.getByRole('combobox', { name: 'Typeface', exact: true })).toBeVisible()
+      await type.tap()
+    }
+  })
+
   test('taps open word and sentence actions on either pane without native selection', async ({ page }) => {
     let wordRequest: { text?: string; source?: string; target?: string; context?: string } = {}
     let explainRequest: { text?: string } = {}

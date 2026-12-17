@@ -210,6 +210,15 @@ select, select.input { padding-inline-end: 34px; }
   .ingestion-editions { grid-template-columns: minmax(0, 1fr); }
   .ingestion-edition { padding: 18px; }
 }
+.reader-context-actions { display: flex; flex-wrap: wrap; align-self: end; gap: 4px 16px; }
+@media (max-width: 520px) {
+  .reader-context { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reader-context > a { grid-row: 1; align-self: start; padding-top: 10px; }
+  .reader-context-actions { grid-column: 2; grid-row: 1; justify-content: flex-end; gap: 0 12px; }
+  .reader-context-actions .reading-appearance { min-height: 44px; }
+  .reader-context label { grid-row: 3; }
+  .reader-context .reader-work-field { grid-column: 1 / -1; grid-row: 2; }
+}
 .reader-options { flex-basis: 100%; }
 .reader-options summary { cursor: pointer; color: var(--muted); font-size: 14px; min-height: 44px; padding: 10px 0; }
 .reader-options-content { display: grid; gap: 12px; max-width: 28rem; padding: 12px 0 4px; }

@@ -47,7 +47,7 @@ export default function ReaderView() {
                 <section className="reader-context" aria-label="Reading editions">
                     <BookJacket book={book} small />
                     <Link to="/">← Library</Link>
-                    <label>Work
+                    <label className="reader-work-field">Work
                         <select aria-label="Reading work" value={book.workId} onChange={e => chooseBook(e.target.value)}>
                             {books.filter(entry => entry.langs.length > 1).map(entry => <option key={entry.workId} value={entry.workId}>{entry.title}</option>)}
                         </select>
@@ -62,8 +62,10 @@ export default function ReaderView() {
                             {book.langs.filter(lang => lang !== src).map(lang => <option key={lang} value={lang}>{languageLabel(lang)}</option>)}
                         </select>
                     </label>
-                    <button className="reading-appearance" type="button" onClick={() => navigate(buildReaderPath({bookId: String(book.workId), src: tgt, tgt: src}))}>Swap sides</button>
-                    <button className="reading-appearance" type="button" aria-expanded={settings} aria-controls="reading-type-settings" onClick={() => setSettings(value => !value)}>Aa · Reading type</button>
+                    <div className="reader-context-actions">
+                        <button className="reading-appearance" type="button" onClick={() => navigate(buildReaderPath({bookId: String(book.workId), src: tgt, tgt: src}))}>Swap sides</button>
+                        <button className="reading-appearance" type="button" aria-expanded={settings} aria-controls="reading-type-settings" onClick={() => setSettings(value => !value)}>Aa · Reading type</button>
+                    </div>
                 </section>
             )}
             {settings && (
